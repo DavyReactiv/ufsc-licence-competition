@@ -58,7 +58,7 @@ final class Event_Plateau_Import_Page {
                 foreach ( $report['issues'] as $issue ) { echo '<li>' . esc_html( $issue ) . '</li>'; }
                 echo '</ul></div>';
             }
-            echo '<h3>Aperçu (10 premières lignes)</h3><table class="widefat striped"><thead><tr>';
+            echo '<h3>Aperçu (10 premières lignes)</h3><div style="overflow-x:auto"><table class="widefat striped"><thead><tr>';
             foreach ( $report['headers'] as $header ) { echo '<th>' . esc_html( $header ) . '</th>'; }
             echo '</tr></thead><tbody>';
             foreach ( $report['rows'] as $row ) {
@@ -66,7 +66,7 @@ final class Event_Plateau_Import_Page {
                 foreach ( $row as $cell ) { echo '<td>' . esc_html( $cell ) . '</td>'; }
                 echo '</tr>';
             }
-            echo '</tbody></table>';
+            echo '</tbody></table></div>';
         }
         echo '</div>';
     }
@@ -119,8 +119,8 @@ final class Event_Plateau_Import_Page {
             if ( $kind === 'plateau' && in_array( 'fight_no', $headers, true ) ) {
                 $number = $cells[ array_search( 'fight_no', $headers, true ) ] ?? '';
                 if ( $number === '' || ! ctype_digit( $number ) || (int) $number < 1 ) { $issues[] = 'Ligne ' . ( $total + 1 ) . ' : numéro de combat invalide.'; }
-                elseif ( isset( $fight_numbers[ $number ] ) ) { $issues[] = 'Numéro de combat dupliqué : ' . $number; }
-                $fight_numbers[ $number ] = true;
+                elseif ( isset( $fight_numbers[ (int) $number ] ) ) { $issues[] = 'Numéro de combat dupliqué : ' . $number; }
+                $fight_numbers[ (int) $number ] = true;
             }
             if ( count( $rows ) < 10 ) { $rows[] = array_slice( array_pad( $cells, count( $headers ), '' ), 0, count( $headers ) ); }
             if ( count( $issues ) >= 100 ) { $issues[] = 'Contrôle interrompu après 100 anomalies.'; break; }
