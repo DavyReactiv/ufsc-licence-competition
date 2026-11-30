@@ -971,7 +971,9 @@ class UFSC_LC_FFST_Import_Service {
 		if(count($birth_candidates)>500){
 			return array('status'=>self::AMBIGUOUS,'licence_id'=>0,'message'=>__('Trop de candidats pour cette date de naissance : vérification manuelle obligatoire.','ufsc-licence-competition'),'previous_ffst'=>'');
 		}
-		$candidates=array_values(array_filter($birth_candidates,function($candidate)use($d){
+		$mapped_club = class_exists( 'UFSC_LC_FFST_Resolution_Admin', false )
+            ? UFSC_LC_FFST_Resolution_Admin::target_club_id( $d['club_name'] ) : 0;
+        $candidates=array_values(array_filter($birth_candidates,function($candidate)use($d,$mapped_club){
 			$source_last=$this->norm($d['last_name']);
             $target_last=$this->norm((string)$candidate->last_name);
             $exact=$source_last===$target_last;
@@ -979,7 +981,7 @@ class UFSC_LC_FFST_Import_Service {
             // birth date (SQL), club, and the later season/number/sex checks.
             $compound=strlen($source_last)>=4 && strpos($target_last,$source_last.' ')===0
                 && ''!==trim((string)$d['club_name'])
-                && $this->norm($d['club_name'])===$this->norm((string)$candidate->club_name);
+                && ($mapped_club ? absint($candidate->club_id)===$mapped_club : $this->norm($d['club_name'])===$this->norm((string)$candidate->club_name));
             return ($exact || $compound)
                 && $this->norm((string)$candidate->first_name)===$this->norm($d['first_name']);
 		}));
@@ -996,8 +998,7 @@ class UFSC_LC_FFST_Import_Service {
 
 		// Explicitly approved alias between the FFST and UFSC club names.
         // It only filters the search: never overrides a member's identity.
-        $mapped_club = class_exists( 'UFSC_LC_FFST_Resolution_Admin', false )
-            ? UFSC_LC_FFST_Resolution_Admin::target_club_id( $d['club_name'] ) : 0;
+        
         if ( $mapped_club ) {
             $candidates = array_values( array_filter( $candidates, static function( $candidate ) use( $mapped_club ) {
                 return absint( $candidate->club_id ) === $mapped_club;
@@ -1045,7 +1046,7 @@ class UFSC_LC_FFST_Import_Service {
         // The administrator can explicitly map the FFST club name first.
         if(!$mapped_club && ''!==trim((string)$d['club_name']) &&
             $this->norm($d['club_name'])!==$this->norm((string)$candidate->club_name)){
-            return array('status'=>self::NOT_FOUND,'licence_id'=>0,'message'=>__('Nom du club FFST différent du club UFSC : associez le club cible avant de rapprocher.','ufsc-licence-competition'),'previous_ffst'=>'');
+            return array('status'=>self::AMBIGUOUS,'licence_id'=>absint($candidate->id),'message'=>__('Identité retrouvée dans UFSC Gestion : confirmez le club cible avant de rapprocher.','ufsc-licence-competition'),'previous_ffst'=>(string)$candidate->numero_licence_ffst);
         }
 		$prev=trim((string)$candidate->numero_licence_ffst);
 		if(''!==$prev&&''!==$d['ffst_number']&&0!==strcasecmp($prev,$d['ffst_number'])){
