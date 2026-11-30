@@ -48,6 +48,9 @@ class UFSC_LC_FFST_Import_Page {
         $previous_total=isset($_POST['matched_total'])?min(1000000,absint($_POST['matched_total'])):0;
         $result=$service->reanalyse_not_found_chunk($batch_id,$cursor,true);
         if(is_wp_error($result))$this->redirect_notice('error',$result->get_error_message(),$batch_id);
+        if (isset($_POST['ffst_json']) && '1' === $_POST['ffst_json']) {
+            wp_send_json_success(array('matched'=>absint($result['matched']),'processed'=>absint($result['processed']),'cursor'=>absint($result['next_cursor']),'done'=>empty($result['has_more'])));
+        }
         $args=array(
             'page'=>self::PAGE_SLUG,'batch_id'=>$batch_id,
             'ffst_reanalyse_matched'=>min(1000000,$previous_total+absint($result['matched'])),
@@ -91,6 +94,9 @@ class UFSC_LC_FFST_Import_Page {
             // confirmed requests. Successful rows become "applied" and cannot
             // be selected on the next request. No silent background writes.
             $chunk_size='next_chunk'===$selection_scope?100:500;
+            if (0 === $count && 'next_chunk' === $selection_scope && isset($_POST['ffst_json']) && '1' === $_POST['ffst_json']) {
+                wp_send_json_success(array('applied'=>0,'remaining'=>0,'done'=>true));
+            }
             if($count<1 || ('all_filtered'===$selection_scope && $count>500)){
                 $this->redirect_notice('error','Sélection invalide : choisissez un lot de 100 ou réduisez les filtres à 500 correspondances maximum.',$batch_id);
             }
@@ -110,6 +116,10 @@ class UFSC_LC_FFST_Import_Page {
             $this->redirect_notice('error','Erreur technique pendant le rapprochement. Vérifiez les résultats déjà enregistrés avant toute nouvelle tentative et consultez le journal PHP.',$batch_id);
         }
 		if(is_wp_error($result)) $this->redirect_notice('error',$result->get_error_message(),$batch_id);
+        if ('next_chunk' === $selection_scope && isset($_POST['ffst_json']) && '1' === $_POST['ffst_json']) {
+            $remaining=$service->count_batch_rows_filtered($batch_id,UFSC_LC_FFST_Import_Service::MATCHED,$search,$club);
+            wp_send_json_success(array('applied'=>(int)$result,'remaining'=>(int)$remaining,'done'=>0===(int)$remaining));
+        }
         // Rapprochement FFST = numéro inscrit, PAS encore statut UFSC validé.
         // Passage immédiat à l'écran de confirmation pour les administrateurs.
         if ( (int) $result > 0 && 0 === $service->get_batch_status_count($batch_id,UFSC_LC_FFST_Import_Service::MATCHED) && class_exists( 'UFSC_FFST_Batch_Validation', false ) && current_user_can( 'manage_options' ) ) {
@@ -291,7 +301,7 @@ class UFSC_LC_FFST_Import_Page {
                         </div>
                     <?php endif; ?>
                     <?php if($counts_consistent && ((int)$batch->not_found_rows+(int)$batch->ambiguous_rows+(int)$batch->conflict_rows)>0): ?>
-                        <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" style="margin:12px 0">
+                        <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" style="margin:12px 0" id="ufsc-ffst-reanalyse-form">
                             <input type="hidden" name="action" value="ufsc_lc_ffst_reanalyse">
                             <input type="hidden" name="batch_id" value="<?php echo esc_attr(absint($batch->id)); ?>">
                             <input type="hidden" name="after_id" value="<?php echo esc_attr(!empty($_GET['ffst_reanalyse_more'])?absint($_GET['ffst_reanalyse_cursor']??0):0); ?>">
@@ -299,6 +309,7 @@ class UFSC_LC_FFST_Import_Page {
                             <?php wp_nonce_field('ufsc_lc_ffst_reanalyse_'.$batch->id,'ufsc_lc_ffst_reanalyse_nonce'); ?>
                             <?php $resume_reanalyse=!empty($_GET['ffst_reanalyse_more']) && absint($_GET['ffst_reanalyse_cursor']??0)>0; ?>
                             <?php submit_button($resume_reanalyse?__('Continuer la réanalyse (100 lignes suivantes)','ufsc-licence-competition'):__('Réanalyser les anomalies (100 lignes par étape)','ufsc-licence-competition'),'secondary','submit',false,array('onclick'=>"return confirm('Vérifier les lignes non résolues de cette étape, sans modifier les fiches UFSC ?');")); ?>
+                            <button type="button" class="button button-primary" id="ffst-reanalyse-all">Réanalyser toutes les anomalies</button>
                             <?php if($resume_reanalyse): ?>
                                 <a class="button" href="<?php echo esc_url(add_query_arg(array('page'=>self::PAGE_SLUG,'batch_id'=>$batch_id,'ffst_status'=>'not_found','ffst_page'=>1),admin_url('admin.php'))); ?>">Recommencer depuis le début</a>
                             <?php endif; ?>
@@ -350,6 +361,9 @@ class UFSC_LC_FFST_Import_Page {
                             </label>
                             <p class="description">Import de grande taille : répétez l'opération par tranches de 100 après vérification du résultat. Les lignes déjà appliquées, introuvables ou conflictuelles sont automatiquement exclues. Aucune génération PDF durant le rapprochement.</p>
                         </fieldset>
+                        <?php if($eligible_global_count>0): ?>
+                            <p><button type="button" class="button button-primary" id="ffst-apply-all" data-total="<?php echo esc_attr($eligible_global_count); ?>">Rapprocher toutes les correspondances éligibles de la recherche</button></p>
+                        <?php endif; ?>
 						<p class="description"><?php esc_html_e('Confirmez uniquement les correspondances certaines. Le choix global est recalculé côté serveur avant toute écriture.','ufsc-licence-competition'); ?></p>
 					<div style="overflow-x:auto;max-height:600px;overflow-y:auto">
 						<div class="ufsc-lc-ffst-import-grid" role="table" aria-label="<?php esc_attr_e('Prévisualisation des licences FFST','ufsc-licence-competition'); ?>">
@@ -400,7 +414,67 @@ class UFSC_LC_FFST_Import_Page {
 						<div class="notice notice-success inline"><p><?php echo esc_html(sprintf(__('%d ligne(s) déjà appliquée(s).','ufsc-licence-competition'),$applied_count)); ?></p></div>
 					<?php endif; ?>
 					</form>
+                    <section style="margin:16px 0;padding:16px;border:1px solid #dcdcde;border-radius:8px" aria-label="Progression des traitements FFST">
+                        <strong>Suivi des traitements groupés</strong>
+                        <progress id="ffst-operation-progress" max="1" value="0" style="width:100%;display:block;margin:10px 0" hidden></progress>
+                        <p id="ffst-operation-message" role="status" aria-live="polite">Aucun traitement groupé en cours.</p>
+                        <button type="button" class="button" id="ffst-operation-stop" hidden>Arrêter après le lot en cours</button>
+                        <p class="description">Gardez cette page ouverte. En cas d’interruption, actualisez le lot avant de reprendre. Les statuts UFSC ne sont pas validés ici.</p>
+                    </section>
                     <?php if(class_exists('UFSC_LC_FFST_Resolution_Admin',false)) UFSC_LC_FFST_Resolution_Admin::render_panel($batch); ?>
+                    <script>
+                    (function(){
+                        var apply=document.getElementById('ffst-apply-all'), reanalyse=document.getElementById('ffst-reanalyse-all');
+                        var bar=document.getElementById('ffst-operation-progress'), msg=document.getElementById('ffst-operation-message'), stop=document.getElementById('ffst-operation-stop');
+                        if(!bar||!msg||!stop)return;
+                        var busy=false,halt=false;
+                        var forms=[document.getElementById('ufsc-ffst-apply-form'),document.getElementById('ufsc-ffst-reanalyse-form')].filter(Boolean);
+                        forms.forEach(function(f){f.addEventListener('submit',function(e){if(busy)e.preventDefault();});});
+                        stop.addEventListener('click',function(){halt=true;stop.disabled=true;msg.textContent='Arrêt demandé, attente de la réponse du serveur…';});
+                        async function run(mode,button){
+                            if(busy)return;
+                            var form=document.getElementById(mode==='apply'?'ufsc-ffst-apply-form':'ufsc-ffst-reanalyse-form');
+                            if(!form||!window.confirm(mode==='apply'?'Rapprocher toutes les correspondances éligibles de la recherche ? Aucun statut UFSC ne sera validé.':'Réanalyser toutes les anomalies du lot sans modifier les licences UFSC ?'))return;
+                            var data=new FormData(form);
+                            data.set('ffst_json','1');
+                            data.delete('selected_row_ids[]');
+                            data.set('ffst_selection_scope','next_chunk');
+                            data.set('after_id','0');
+                            data.set('matched_total','0');
+                            busy=true;halt=false;stop.hidden=false;stop.disabled=false;
+                            if(apply)apply.disabled=true;if(reanalyse)reanalyse.disabled=true;
+                            var total=mode==='apply'?Number(button.dataset.total):0, count=0, scanned=0,cursor=0;
+                            bar.hidden=false;
+                            if(total>0){bar.max=total;bar.value=0;}else{bar.removeAttribute('value');}
+                            try{
+                                while(!halt){
+                                    msg.textContent='Traitement en cours — '+count+' correspondance(s) confirmée(s).';
+                                    var response=await fetch(form.action,{method:'POST',body:data,credentials:'same-origin',redirect:'error',cache:'no-store'});
+                                    if(!response.ok)throw new Error('HTTP');
+                                    var json=await response.json();
+                                    if(!json.success||!json.data)throw new Error('Réponse invalide');
+                                    var item=json.data;
+                                    if(mode==='apply'){
+                                        count+=Number(item.applied)||0;
+                                        bar.max=Math.max(1,count+Number(item.remaining));bar.value=count;
+                                        msg.textContent=count+' rapprochement(s) confirmé(s) ; '+item.remaining+' restant(s).';
+                                        if(!item.done&&!Number(item.applied))throw new Error('Aucun progrès');
+                                    }else{
+                                        count+=Number(item.matched)||0;scanned+=Number(item.processed)||0;
+                                        msg.textContent=scanned+' ligne(s) examinée(s), '+count+' correspondance(s) retrouvée(s).';
+                                        if(!item.done&&Number(item.cursor)<=cursor)throw new Error('Curseur bloqué');
+                                        cursor=Number(item.cursor);data.set('after_id',String(cursor));
+                                    }
+                                    if(item.done){if(mode!=='apply'){bar.max=1;bar.value=1;}msg.textContent+=' Terminé. Actualisez pour consulter les résultats.';break;}
+                                }
+                                if(halt)msg.textContent+=' Arrêt demandé. Actualisez avant de reprendre.';
+                            }catch(e){msg.textContent=count+' correspondance(s) confirmée(s) avant interruption. Vérifiez le dernier lot et actualisez avant de reprendre. Aucun nouvel essai automatique.';}
+                            finally{busy=false;stop.hidden=true;stop.disabled=false;}
+                        }
+                        if(apply)apply.addEventListener('click',function(){run('apply',apply);});
+                        if(reanalyse)reanalyse.addEventListener('click',function(){run('reanalyse',reanalyse);});
+                    })();
+                    </script>
                     <script>
                     (function(){
                         var search=document.getElementById('ffst-live-search');
