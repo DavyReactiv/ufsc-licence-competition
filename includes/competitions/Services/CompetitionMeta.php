@@ -86,6 +86,7 @@ class CompetitionMeta {
 			'club_notes'                   => '',
 			'notes_club_format'            => 'auto',
 			'access_mode'                  => 'affiliated',
+			'administrative_regions'       => array(),
 			'allowed_regions'              => array(),
 			'allowed_regions_keys'         => array(),
 			'allowed_disciplines'          => array(),
@@ -160,6 +161,9 @@ class CompetitionMeta {
 		}
 		if ( isset( $data['access_mode'] ) ) {
 			$out['access_mode'] = sanitize_key( (string) $data['access_mode'] );
+		}
+		if ( isset( $data['administrative_regions'] ) ) {
+			$out['administrative_regions'] = self::sanitize_string_array( $data['administrative_regions'] );
 		}
 		if ( isset( $data['allowed_regions'] ) ) {
 			$out['allowed_regions'] = self::sanitize_string_array( $data['allowed_regions'] );
