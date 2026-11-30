@@ -15,6 +15,8 @@ final class UFSC_LC_FFST_Resolution_Admin {
         add_action( 'admin_enqueue_scripts', array( __CLASS__, 'enqueue_css' ) );
         add_action( 'wp_ajax_ufsc_lc_ffst_club_search', array( __CLASS__, 'ajax_club_search' ) );
         add_action( 'admin_footer', array( __CLASS__, 'draft_prefill' ) );
+        add_action( 'ufsc_licence_created', array( __CLASS__, 'attach_created_draft' ), 90, 2 );
+        add_action( 'admin_notices', array( __CLASS__, 'created_draft_notice' ) );
     }
 
     public static function enqueue_css() {
@@ -483,6 +485,38 @@ final class UFSC_LC_FFST_Resolution_Admin {
         return is_array( $matches ) && empty( $wpdb->last_error ) && ! $matches;
     }
 
+    public static function created_draft_notice() {
+        if ( ! self::allowed() ) { return; }
+        $key = 'ufsc_ffst_created_notice_' . get_current_user_id();
+        $notice = get_transient( $key );
+        if ( ! is_array( $notice ) ) { return; }
+        delete_transient( $key );
+        echo '<div class="notice notice-success"><p>Licence UFSC #' . esc_html( $notice['licence'] ) . ' créée et rapprochement préparé. <a href="' . esc_url( self::url( $notice['batch'] ) ) . '">Retourner au lot FFST pour appliquer le numéro</a>.</p></div>';
+    }
+
+    public static function attach_created_draft( $licence_id, $club_id ) {
+        if ( ! self::allowed() || ! is_admin() || 'POST' !== ( $_SERVER['REQUEST_METHOD'] ?? '' ) ) { return; }
+        $token = isset( $_POST['ufsc_ffst_creation_token'] ) && is_string( $_POST['ufsc_ffst_creation_token'] ) ? sanitize_text_field( wp_unslash( $_POST['ufsc_ffst_creation_token'] ) ) : '';
+        if ( ! preg_match( '/^[a-f0-9]{32}$/D', $token ) ) { return; }
+        $key = 'ufsc_ffst_draft_' . get_current_user_id() . '_' . $token;
+        $context = get_transient( $key );
+        if ( ! is_array( $context ) || absint( $context['club'] ?? 0 ) !== absint( $club_id ) ) { return; }
+        $batch_id = absint( $context['batch'] );
+        $row_id = absint( $context['row'] );
+        $service = new UFSC_LC_FFST_Import_Service();
+        $row = self::row( $batch_id, $row_id );
+        if ( ! $row || 'not_found' !== $row->match_status ) { return; }
+        $candidate = $service->get_manual_candidate_by_id( $batch_id, $row_id, $licence_id, $club_id );
+        if ( is_wp_error( $candidate ) || empty( $candidate->eligible ) ) { return; }
+        // Native creation has already succeeded. Only prepare the staging
+        // association; the independent Apply step still verifies live data.
+        $result = $service->manual_stage_match( $batch_id, $row_id, $licence_id, $club_id );
+        if ( ! is_wp_error( $result ) ) {
+            delete_transient( $key );
+            set_transient( 'ufsc_ffst_created_notice_' . get_current_user_id(), array( 'batch' => $batch_id, 'licence' => absint( $licence_id ) ), 300 );
+        }
+    }
+
     public static function draft_prefill() {
         if ( ! self::allowed() ) { return; }
         $page = sanitize_key( wp_unslash( $_GET['page'] ?? '' ) );
@@ -501,6 +535,8 @@ final class UFSC_LC_FFST_Resolution_Admin {
             echo '<div class="notice notice-error"><p>Création FFST non préremplie : une fiche potentielle existe ou le contrôle global est indisponible. Retournez au lot pour vérifier avant toute création.</p></div>';
             return;
         }
+        $token = str_replace( '-', '', wp_generate_uuid4() );
+        set_transient( 'ufsc_ffst_draft_' . get_current_user_id() . '_' . $token, array( 'batch' => $batch_id, 'row' => $row_id, 'club' => $club_id ), 1800 );
         $data = array(
             'club_id' => $club_id,
             'nom' => (string) $row->last_name,
@@ -512,6 +548,7 @@ final class UFSC_LC_FFST_Resolution_Admin {
         echo 'Object.keys(fields).forEach(function(k){var el=document.querySelector("[name="+JSON.stringify(k)+"]");';
         echo 'if(!el)return;if(el.value && k!=="club_id" && k!=="statut")return;';
         echo 'el.value=fields[k];el.dispatchEvent(new Event("change",{bubbles:true}));});';
+        echo 'var nameField=document.querySelector("[name=nom]");var form=nameField&&nameField.closest("form");if(form){var hidden=document.createElement("input");hidden.type="hidden";hidden.name="ufsc_ffst_creation_token";hidden.value=' . wp_json_encode( $token ) . ';form.appendChild(hidden);}';
         echo 'var root=document.querySelector(".wrap");if(root){var note=document.createElement("div");note.className="notice notice-warning";';
         echo 'note.textContent="Proposition basée sur le fichier FFST : vérifiez soigneusement la fiche avant toute création en brouillon. Après enregistrement, revenez au lot et relancez le rapprochement. Aucun paiement ni contrôle réglementaire n’a été validé automatiquement.";root.insertBefore(note,root.firstChild);}})();</script>';
     }
