@@ -675,11 +675,33 @@ class Competitions_Page {
 				<table class="form-table" role="presentation">
 					<tbody>
 						<tr>
+                            <th scope="row"><label for="ufsc_admin_regions">Territoires administrateurs</label></th>
+                            <td>
+                                <?php
+                                $admin_regions = (array) ( $event_meta['administrative_regions'] ?? array() );
+                                $scope_regions = function_exists( 'ufsc_lc_current_user_allowed_regions' ) ? ufsc_lc_current_user_allowed_regions() : array();
+                                if ( null === $scope_regions || ! $is_edit ) :
+                                    $choices = null === $scope_regions ? array_values( $regions_for_select ) : $scope_regions;
+                                    if ( function_exists( 'ufsc_get_regions' ) && null === $scope_regions ) { $choices = array_merge( $choices, array_values( (array) ufsc_get_regions() ) ); }
+                                    $choices = array_unique( array_merge( $choices, $admin_regions ) );
+                                ?>
+                                <select id="ufsc_admin_regions" name="administrative_regions[]" multiple size="6">
+                                    <?php foreach ( $choices as $region ) : if ( ! is_string( $region ) ) { continue; } ?>
+                                    <option value="<?php echo esc_attr( $region ); ?>" <?php selected( in_array( $region, $admin_regions, true ) ); ?>><?php echo esc_html( $region ); ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                                <?php else : ?>
+                                    <p><?php echo esc_html( implode( ', ', $admin_regions ) ?: 'Territoire historique' ); ?></p>
+                                <?php endif; ?>
+                                <p class="description">Droits de gestion uniquement. Une ouverture nationale des inscriptions ne modifie pas ces droits. Sans territoire, la gestion est réservée au national.</p>
+                            </td>
+                        </tr>
+						<tr>
 							<th scope="row"><label for="access_mode"><?php esc_html_e( 'Mode d’accès clubs', 'ufsc-licence-competition' ); ?></label></th>
 							<td>
 								<select name="access_mode" id="access_mode">
 									<option value="affiliated" <?php selected( $access_mode, 'affiliated' ); ?>>
-										<?php esc_html_e( 'Tous les clubs affiliés', 'ufsc-licence-competition' ); ?>
+										<?php esc_html_e( 'National — tous les clubs affiliés (métropole et DROM-COM)', 'ufsc-licence-competition' ); ?>
 									</option>
 									<?php if ( $show_all_clubs_mode ) : ?>
 										<option value="all_clubs" <?php selected( $access_mode, 'all_clubs' ); ?>>
@@ -703,7 +725,7 @@ class Competitions_Page {
 							</td>
 						</tr>
 						<tr>
-							<th scope="row"><?php esc_html_e( 'Régions autorisées', 'ufsc-licence-competition' ); ?></th>
+							<th scope="row"><?php esc_html_e( 'Régions autorisées à participer', 'ufsc-licence-competition' ); ?></th>
 							<td>
 								<select name="allowed_regions[]" multiple="multiple" class="regular-text" size="6">
 									<?php foreach ( $regions_for_select as $region_key => $region_label ) : ?>
@@ -982,13 +1004,25 @@ class Competitions_Page {
 				}
 			}
 		}
-		$current_allowed_regions = function_exists( 'ufsc_lc_current_user_allowed_regions' ) ? ufsc_lc_current_user_allowed_regions() : null;
-		if ( is_array( $current_allowed_regions ) && ! empty( $allowed_regions_keys ) ) {
-			$current_allowed_keys = array_map( 'ufsc_lc_normalize_permission_region', $current_allowed_regions );
-			if ( empty( array_intersect( $allowed_regions_keys, $current_allowed_keys ) ) ) {
-				wp_die( esc_html__( 'Accès refusé.', 'ufsc-licence-competition' ), '', array( 'response' => 403 ) );
-			}
-		}
+        $current_allowed_regions = function_exists( 'ufsc_lc_current_user_allowed_regions' ) ? ufsc_lc_current_user_allowed_regions() : array();
+        $old_meta = CompetitionMeta::get( $competition_id );
+        $administrative_regions = isset( $_POST['administrative_regions'] ) && is_array( $_POST['administrative_regions'] )
+            ? array_values( array_unique( array_filter( array_map( 'sanitize_text_field', array_filter( wp_unslash( $_POST['administrative_regions'] ), 'is_string' ) ) ) ) )
+            : array();
+        if ( is_array( $current_allowed_regions ) ) {
+            if ( ! $current_allowed_regions ) { wp_die( 'Aucun territoire attribué.', '', array( 'response' => 403 ) ); }
+            if ( $competition_id ) {
+                $administrative_regions = (array) ( $old_meta['administrative_regions'] ?? array() );
+            } else {
+                if ( ! $administrative_regions ) { wp_die( 'Sélectionnez un territoire administrateur.', '', array( 'response' => 400 ) ); }
+                foreach ( $administrative_regions as $region ) {
+                    if ( ! function_exists( 'ufsc_lc_user_can_access_region' ) || ! ufsc_lc_user_can_access_region( $region ) ) {
+                        wp_die( 'Territoire administrateur hors périmètre.', '', array( 'response' => 403 ) );
+                    }
+                }
+            }
+        }
+        // Participant regions are independent of administrative ownership.
 
 		$allowed_formats   = array( 'auto', 'html', 'plain' );
 		$notes_club_format = isset( $_POST['notes_club_format'] ) ? sanitize_key( wp_unslash( $_POST['notes_club_format'] ) ) : 'auto';
@@ -1016,6 +1050,7 @@ class Competitions_Page {
 					'club_notes'            => isset( $_POST['club_notes'] ) ? wp_unslash( $_POST['club_notes'] ) : '',
 					'notes_club_format'     => $notes_club_format,
 					'access_mode'           => isset( $_POST['access_mode'] ) ? wp_unslash( $_POST['access_mode'] ) : '',
+					'administrative_regions' => $administrative_regions,
 					'allowed_regions'       => $allowed_regions,
 					'allowed_regions_keys'  => $allowed_regions_keys,
 					'allowed_disciplines'   => isset( $_POST['allowed_disciplines'] ) ? wp_unslash( $_POST['allowed_disciplines'] ) : array(),

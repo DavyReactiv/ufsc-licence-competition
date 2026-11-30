@@ -10,14 +10,14 @@ final class Competition_License_Search_Page {
     }
     public static function menu(): void {
         add_submenu_page('ufsc-competitions','Recherche licences','Recherche licences',
-            \UFSC\Competitions\Capabilities::get_edit_capability(),self::SLUG,array(__CLASS__,'render'));
+            'ufsc_licences_read',self::SLUG,array(__CLASS__,'render'));
     }
     private static function first(array $columns,array $names): string {
         foreach($names as $name) if(in_array($name,$columns,true)) return $name;
         return '';
     }
     public static function render(): void {
-        if(!current_user_can('manage_options') || !current_user_can(\UFSC\Competitions\Capabilities::get_edit_capability()))
+        if(!function_exists('ufsc_lc_user_can') || !ufsc_lc_user_can('ufsc_licences_read') || !ufsc_lc_user_can('ufsc_competitions_read'))
             wp_die('Accès refusé.','',array('response'=>403));
         $q=isset($_GET['q']) && is_string($_GET['q'])?sanitize_text_field(wp_unslash($_GET['q'])):'';
         $status=isset($_GET['license_status']) && is_string($_GET['license_status'])?sanitize_key(wp_unslash($_GET['license_status'])):'';
@@ -54,8 +54,18 @@ final class Competition_License_Search_Page {
         if($year && $season!==''){$where[]=$year.' = %s';$values[]=$season;}
         $fields=array_values(array_unique(array_intersect(array_filter(array_merge(array('id',$last,$first,$club,$state,$year),$numbers)),$columns)));
         if(in_array('deleted_at',$columns,true))$where[]='deleted_at IS NULL';
+        if(!function_exists('ufsc_lc_current_user_allowed_regions') || !function_exists('ufsc_lc_current_user_can_access_license') || !class_exists('UFSC_LC_Licence_Repository')){echo '<p>Contrôle territorial indisponible.</p></div>';return;}
+        $repo=new \UFSC_LC_Licence_Repository();
+        $regions=ufsc_lc_current_user_allowed_regions();
+        if(is_array($regions) && (!$regions || !in_array('club_id',$columns,true) || !$repo->get_club_region_column())){echo '<p>Aucun territoire exploitable pour votre compte.</p></div>';return;}
+        if(is_array($regions)){
+            $club_table=$wpdb->prefix.'ufsc_clubs';
+            $where[]='club_id IN (SELECT c.id FROM '.$club_table.' c WHERE c.region IN ('.implode(',',array_fill(0,count($regions),'%s')).'))';
+            $values=array_merge($values,$regions);
+        }
         $sql='SELECT '.implode(',',$fields).' FROM '.$table.' WHERE '.implode(' AND ',$where).' ORDER BY id DESC LIMIT 51';
         $result=$wpdb->get_results($wpdb->prepare($sql,$values),ARRAY_A);
+        $result=array_values(array_filter((array)$result,static function($record){return ufsc_lc_current_user_can_access_license((int)($record['id']??0));}));
         echo '<h2>Résultats (50 maximum)</h2>';
         if(count((array)$result)>50) echo '<p>Affinez la recherche : plus de 50 résultats.</p>';
         echo '<table class="widefat striped"><thead><tr>';

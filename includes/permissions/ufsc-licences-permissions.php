@@ -207,6 +207,10 @@ if ( ! function_exists( 'ufsc_lc_current_user_allowed_regions' ) ) {
 			return null;
 		}
 
+		if ( ufsc_lc_is_scoped_regional_manager( $user_id ) ) {
+			return ufsc_lc_sanitize_regions_list( function_exists( 'ufsc_get_user_regions' ) ? ufsc_get_user_regions( $user_id ) : get_user_meta( $user_id, '_ufsc_allowed_regions', true ) );
+		}
+
 		if ( function_exists( 'ufsc_current_user_allowed_regions' ) ) {
 			$regions = ufsc_current_user_allowed_regions();
 			return null === $regions ? null : ufsc_lc_sanitize_regions_list( $regions );
@@ -258,7 +262,7 @@ if ( ! function_exists( 'ufsc_lc_get_competition_region' ) ) {
 
 		if ( class_exists( '\UFSC\Competitions\Services\CompetitionMeta' ) ) {
 			$meta = \UFSC\Competitions\Services\CompetitionMeta::get( $competition_id );
-			foreach ( array( 'allowed_regions_keys', 'allowed_regions' ) as $meta_key ) {
+			foreach ( array( 'administrative_regions' ) as $meta_key ) {
 				if ( ! empty( $meta[ $meta_key ] ) && is_array( $meta[ $meta_key ] ) ) {
 					$first = reset( $meta[ $meta_key ] );
 					$first = is_string( $first ) ? sanitize_text_field( $first ) : '';
@@ -321,7 +325,7 @@ if ( ! function_exists( 'ufsc_lc_current_user_can_access_competition' ) ) {
 		if ( class_exists( '\UFSC\Competitions\Services\CompetitionMeta' ) ) {
 			$meta = \UFSC\Competitions\Services\CompetitionMeta::get( absint( $competition_id ) );
 			$regions = array();
-			foreach ( array( 'allowed_regions_keys', 'allowed_regions' ) as $meta_key ) {
+			foreach ( array( 'administrative_regions' ) as $meta_key ) {
 				if ( ! empty( $meta[ $meta_key ] ) && is_array( $meta[ $meta_key ] ) ) {
 					$regions = array_merge( $regions, $meta[ $meta_key ] );
 				}

@@ -61,6 +61,11 @@ class CompetitionRepository {
 	public function list( array $filters = array(), $limit = 20, $offset = 0 ) {
 		global $wpdb;
 
+        // Explicit empty territorial scope must never trigger the unrestricted query.
+        if ( in_array( '__ufsc_no_region_access__', (array) ( $filters['scope_regions'] ?? $filters['scope_region'] ?? array() ), true ) || ( array_key_exists( 'scope_regions', $filters ) && is_array( $filters['scope_regions'] ) && empty( $filters['scope_regions'] ) ) ) {
+            return array();
+        }
+
 		$table  = Db::competitions_table();
 		$scope_regions = $this->get_filter_scope_regions( $filters );
 		$scope_region = isset( $scope_regions[0] ) ? $scope_regions[0] : '';
@@ -94,6 +99,11 @@ class CompetitionRepository {
 
 	public function count( array $filters = array() ) {
 		global $wpdb;
+
+        // Explicit empty territorial scope must never trigger the unrestricted query.
+        if ( in_array( '__ufsc_no_region_access__', (array) ( $filters['scope_regions'] ?? $filters['scope_region'] ?? array() ), true ) || ( array_key_exists( 'scope_regions', $filters ) && is_array( $filters['scope_regions'] ) && empty( $filters['scope_regions'] ) ) ) {
+            return 0;
+        }
 
 		$table = Db::competitions_table();
 		$scope_regions = $this->get_filter_scope_regions( $filters );
@@ -199,7 +209,7 @@ class CompetitionRepository {
 		}
 
 		if ( ! class_exists( '\UFSC\Competitions\Services\CompetitionMeta' ) ) {
-			return true;
+			return false;
 		}
 
 		$meta = \UFSC\Competitions\Services\CompetitionMeta::get( $competition_id );
@@ -211,7 +221,7 @@ class CompetitionRepository {
 			: array();
 
 		if ( empty( $allowed_keys ) && empty( $allowed_labels ) ) {
-			return true;
+			return false;
 		}
 
 		$scope_key = $this->normalize_region_key( $scope_region );
