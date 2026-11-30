@@ -373,7 +373,10 @@ class UFSC_LC_FFST_Import_Page {
 									<div role="cell"><?php echo esc_html($row->birthdate?:'—'); ?></div>
 									<div role="cell"><?php echo esc_html($row->club_name?:'—'); ?></div>
 									<div role="cell"><?php echo $row->match_licence_id?esc_html('#'.(int)$row->match_licence_id):'—'; ?></div>
-									<div role="cell"><?php echo $this->status_badge($row->match_status); ?></div>
+									<div role="cell"><?php echo $this->status_badge($row->match_status); ?>
+                                        <?php if ('matched' === $row->match_status && !empty($row->previous_ffst_number) && 0 === strcasecmp(trim((string)$row->previous_ffst_number), trim((string)$row->ffst_number))) : ?>
+                                            <br><strong><?php echo esc_html__('Numéro FFST déjà enregistré — à confirmer dans ce lot', 'ufsc-licence-competition'); ?></strong>
+                                        <?php endif; ?></div>
 									<div role="cell"><?php echo esc_html($row->match_message); ?>
                                         <?php if(class_exists('UFSC_LC_FFST_Resolution_Admin',false)) UFSC_LC_FFST_Resolution_Admin::render_row_link($batch,$row); ?>
                                     </div>
