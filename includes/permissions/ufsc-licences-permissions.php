@@ -207,6 +207,10 @@ if ( ! function_exists( 'ufsc_lc_current_user_allowed_regions' ) ) {
 			return null;
 		}
 
+		if ( ufsc_lc_is_scoped_regional_manager( $user_id ) ) {
+			return ufsc_lc_sanitize_regions_list( function_exists( 'ufsc_get_user_regions' ) ? ufsc_get_user_regions( $user_id ) : get_user_meta( $user_id, '_ufsc_allowed_regions', true ) );
+		}
+
 		if ( function_exists( 'ufsc_current_user_allowed_regions' ) ) {
 			$regions = ufsc_current_user_allowed_regions();
 			return null === $regions ? null : ufsc_lc_sanitize_regions_list( $regions );
