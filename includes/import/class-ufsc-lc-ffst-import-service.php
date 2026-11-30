@@ -184,7 +184,19 @@ class UFSC_LC_FFST_Import_Service {
                 'sex'=>(string)($row->sex ?? ''),
 			);
 			$match=$this->resolve_match($d,absint($batch->season_end_year));
-			if(self::MATCHED!==$match['status']||!absint($match['licence_id']))continue;
+			if ( self::AMBIGUOUS === $match['status'] && absint($match['licence_id']) && self::NOT_FOUND === (string)$row->match_status ) {
+                // Preserve a discovered candidate for explicit club confirmation.
+                $written=$wpdb->update($this->rows_table(),array(
+                    'match_status'=>self::AMBIGUOUS,
+                    'match_licence_id'=>absint($match['licence_id']),
+                    'match_message'=>$match['message'],
+                    'previous_ffst_number'=>$match['previous_ffst'],
+                ),array('id'=>absint($row->id),'batch_id'=>$batch_id,'match_status'=>self::NOT_FOUND),
+                array('%s','%d','%s','%s'),array('%d','%d','%s'));
+                if(false===$written)return new WP_Error('ffst_reanalyse_failed',__('Erreur de réanalyse du lot : les licences UFSC n’ont pas été modifiées.','ufsc-licence-competition'));
+                continue;
+            }
+            if(self::MATCHED!==$match['status']||!absint($match['licence_id']))continue;
 			$conflicting_number=(int)$wpdb->get_var($wpdb->prepare(
 				"SELECT COUNT(*) FROM {$this->rows_table()} WHERE batch_id=%d AND id<>%d AND ffst_number=%s",
 				$batch_id,absint($row->id),$row->ffst_number

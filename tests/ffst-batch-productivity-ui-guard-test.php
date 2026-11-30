@@ -17,7 +17,11 @@ $tests = array(
     'Next unresolved lookup' => strpos( $service, 'public function get_next_unresolved_row(' ) !== false,
     'Next case navigation' => strpos( $admin, 'Passer au prochain dossier introuvable ou ambigu' ) !== false,
     'Continue after manual association' => strpos( $admin, '$service->get_next_unresolved_row( $batch_id, $row_id )' ) !== false,
-    'Club alias chunk continuation' => strpos( $admin, '$service->reanalyse_not_found_chunk( $batch_id, 0 )' ) !== false,
+    'Club alias chunk continuation' => strpos( $admin, '$service->reanalyse_not_found_chunk( $batch_id, 0, true )' ) !== false
+        && strpos( $admin, 'ffst_reanalyse_cursor' ) !== false
+        && strpos( $admin, 'ffst_reanalyse_more' ) !== false,
+    'Extended reanalysis preserves unresolved candidate' => strpos( $service, "'match_status'=>self::AMBIGUOUS" ) !== false
+        && strpos( $service, "'match_status'=>self::NOT_FOUND" ) !== false,
     'Selected row counter' => strpos( $page, 'id="ffst-selected-count"' ) !== false,
     'No auto status validation' => strpos( $service, 'UFSC_Licence_Status::update_status_columns' ) === false,
 );
