@@ -15,6 +15,8 @@ final class UFSC_LC_FFST_Resolution_Admin {
         add_action( 'admin_enqueue_scripts', array( __CLASS__, 'enqueue_css' ) );
         add_action( 'wp_ajax_ufsc_lc_ffst_club_search', array( __CLASS__, 'ajax_club_search' ) );
         add_action( 'admin_footer', array( __CLASS__, 'draft_prefill' ) );
+        add_action( 'ufsc_licence_created', array( __CLASS__, 'attach_created_draft' ), 90, 2 );
+        add_action( 'admin_notices', array( __CLASS__, 'created_draft_notice' ) );
     }
 
     public static function enqueue_css() {
@@ -303,7 +305,7 @@ final class UFSC_LC_FFST_Resolution_Admin {
         if ( 'not_found' === $row->match_status ) {
             // Reuse the existing resolution panel and native draft form.
             // Never create a licence from the list or bypass candidate checks.
-            echo ' <a class="button button-small" href="' . esc_url( self::url( $batch->id, array( 'ffst_resolve_row' => absint( $row->id ), 'ffst_prepare_draft' => 1 ) ) . '#ffst-resolve-panel' ) . '">Créer et rattacher une licence</a>';
+            echo ' <a class="button button-small" href="' . esc_url( self::url( $batch->id, array( 'ffst_resolve_row' => absint( $row->id ), 'ffst_prepare_draft' => 1 ) ) . '#ffst-resolve-panel' ) . '">Vérifier avant de créer une licence</a>';
         }
         echo '</div>';
     }
@@ -314,6 +316,11 @@ final class UFSC_LC_FFST_Resolution_Admin {
         $row = $row_id ? self::row( $batch->id, $row_id ) : null;
         if ( ! $row || ! in_array( $row->match_status, array( 'not_found', 'ambiguous' ), true ) ) { return; }
         $club_id = absint( $_GET['ffst_target_club'] ?? self::target_club_id( $row->club_name ) );
+        if ( ! $club_id && ! empty( $row->match_licence_id ) ) {
+            global $wpdb;
+            $master = $wpdb->prefix . 'ufsc_licences';
+            $club_id = absint( $wpdb->get_var( $wpdb->prepare( "SELECT club_id FROM {$master} WHERE id=%d LIMIT 1", absint( $row->match_licence_id ) ) ) );
+        }
         echo '<section class="ufsc-ffst-resolve-panel" id="ffst-resolve-panel"><h3>Rapprochement assisté : ' . esc_html( $row->first_name . ' ' . $row->last_name ) . '</h3>';
         if ( 'not_found' === $row->match_status && ! empty( $_GET['ffst_prepare_draft'] ) ) {
             echo '<p class="ufsc-ffst-info">Pour créer une licence, sélectionnez le club UFSC, vérifiez les candidats existants, puis ouvrez le formulaire natif de création en brouillon. Aucune licence n’est créée à cette étape.</p>';
@@ -331,6 +338,7 @@ final class UFSC_LC_FFST_Resolution_Admin {
         }
         echo '<p>FFST <strong>' . esc_html( $row->ffst_number ) . '</strong> · Naissance ' . esc_html( $row->birthdate ) . ' · Saison ' . esc_html( ( $batch->season_end_year - 1 ) . '–' . $batch->season_end_year ) . '</p>';
         echo '<form method="get" action="' . esc_url( admin_url( 'admin.php' ) ) . '"><input type="hidden" name="page" value="' . esc_attr( UFSC_LC_FFST_Import_Page::PAGE_SLUG ) . '"><input type="hidden" name="batch_id" value="' . esc_attr( $batch->id ) . '"><input type="hidden" name="ffst_resolve_row" value="' . esc_attr( $row->id ) . '">';
+        if ( ! empty( $_GET['ffst_prepare_draft'] ) ) { echo '<input type="hidden" name="ffst_prepare_draft" value="1">'; }
         echo '<div class="ufsc-ffst-club-search"><label for="ffst-manual-club">Rechercher dans le club UFSC</label>';
         echo '<input type="search" class="ufsc-ffst-remote-club-search" aria-label="Rechercher un club pour le rapprochement" placeholder="Rechercher tous les clubs…" autocomplete="off">';
         echo '<span class="ufsc-ffst-club-feedback" role="status" aria-live="polite"></span>';
@@ -412,7 +420,7 @@ final class UFSC_LC_FFST_Resolution_Admin {
             }
             $draft_url = add_query_arg( array( 'page' => 'ufsc_lc_licences', 'action' => 'new', 'ffst_draft_batch' => absint( $batch->id ), 'ffst_draft_row' => absint( $row->id ), 'ffst_target_club' => $club_id, 'ffst_draft_nonce' => wp_create_nonce( 'ffst_draft_' . absint( $batch->id ) . '_' . absint( $row->id ) ) ), admin_url( 'admin.php' ) );
             // Fail closed on lookup errors and potential same-season duplicates.
-            if ( 'not_found' === $row->match_status && ! is_wp_error( $candidates ) && ! $candidates && ! $direct_id ) {
+            if ( 'not_found' === $row->match_status && ! is_wp_error( $candidates ) && ! $candidates && ! $direct_id && self::draft_absence_confirmed( $row, $batch ) ) {
                 echo '<p><a class="button button-primary" target="_blank" rel="noopener" href="' . esc_url( $draft_url ) . '">Préparer une nouvelle licence brouillon</a></p>';
             } else {
                 echo '<p class="ufsc-ffst-warning">Création non proposée : vérifiez les fiches candidates ou résolvez le conflit avant de créer une licence.</p>';
@@ -464,6 +472,51 @@ final class UFSC_LC_FFST_Resolution_Admin {
      * Pre-fill existing UFSC Gestion native "new licence" screen. A separate
      * user confirmation and its own validation are still required to create.
      */
+    private static function draft_absence_confirmed( $row, $batch ) {
+        global $wpdb;
+        if ( ! $row || ! $batch || 'not_found' !== $row->match_status || empty( $row->birthdate ) || empty( $row->last_name ) || empty( $row->first_name ) || empty( $row->ffst_number ) ) { return false; }
+        $table = $wpdb->prefix . 'ufsc_licences';
+        // Conservative cross-club check: even an uncertain same-birthdate
+        // candidate must be reviewed before opening a new draft.
+        $matches = $wpdb->get_results( $wpdb->prepare(
+            "SELECT id FROM {$table} WHERE date_naissance=%s OR UPPER(numero_licence_ffst)=%s LIMIT 1",
+            $row->birthdate, strtoupper( trim( $row->ffst_number ) )
+        ) );
+        return is_array( $matches ) && empty( $wpdb->last_error ) && ! $matches;
+    }
+
+    public static function created_draft_notice() {
+        if ( ! self::allowed() ) { return; }
+        $key = 'ufsc_ffst_created_notice_' . get_current_user_id();
+        $notice = get_transient( $key );
+        if ( ! is_array( $notice ) ) { return; }
+        delete_transient( $key );
+        echo '<div class="notice notice-success"><p>Licence UFSC #' . esc_html( $notice['licence'] ) . ' créée et rapprochement préparé. <a href="' . esc_url( self::url( $notice['batch'] ) ) . '">Retourner au lot FFST pour appliquer le numéro</a>.</p></div>';
+    }
+
+    public static function attach_created_draft( $licence_id, $club_id ) {
+        if ( ! self::allowed() || ! is_admin() || 'POST' !== ( $_SERVER['REQUEST_METHOD'] ?? '' ) ) { return; }
+        $token = isset( $_POST['ufsc_ffst_creation_token'] ) && is_string( $_POST['ufsc_ffst_creation_token'] ) ? sanitize_text_field( wp_unslash( $_POST['ufsc_ffst_creation_token'] ) ) : '';
+        if ( ! preg_match( '/^[a-f0-9]{32}$/D', $token ) ) { return; }
+        $key = 'ufsc_ffst_draft_' . get_current_user_id() . '_' . $token;
+        $context = get_transient( $key );
+        if ( ! is_array( $context ) || absint( $context['club'] ?? 0 ) !== absint( $club_id ) ) { return; }
+        $batch_id = absint( $context['batch'] );
+        $row_id = absint( $context['row'] );
+        $service = new UFSC_LC_FFST_Import_Service();
+        $row = self::row( $batch_id, $row_id );
+        if ( ! $row || 'not_found' !== $row->match_status ) { return; }
+        $candidate = $service->get_manual_candidate_by_id( $batch_id, $row_id, $licence_id, $club_id );
+        if ( is_wp_error( $candidate ) || empty( $candidate->eligible ) ) { return; }
+        // Native creation has already succeeded. Only prepare the staging
+        // association; the independent Apply step still verifies live data.
+        $result = $service->manual_stage_match( $batch_id, $row_id, $licence_id, $club_id );
+        if ( ! is_wp_error( $result ) ) {
+            delete_transient( $key );
+            set_transient( 'ufsc_ffst_created_notice_' . get_current_user_id(), array( 'batch' => $batch_id, 'licence' => absint( $licence_id ) ), 300 );
+        }
+    }
+
     public static function draft_prefill() {
         if ( ! self::allowed() ) { return; }
         $page = sanitize_key( wp_unslash( $_GET['page'] ?? '' ) );
@@ -478,7 +531,12 @@ final class UFSC_LC_FFST_Resolution_Admin {
         $service = new UFSC_LC_FFST_Import_Service();
         $batch = $service->get_batch( $batch_id );
         $row = $batch ? self::row( $batch_id, $row_id ) : null;
-        if ( ! $row || ! in_array( $row->match_status, array( 'not_found', 'ambiguous' ), true ) ) { return; }
+        if ( ! self::draft_absence_confirmed( $row, $batch ) ) {
+            echo '<div class="notice notice-error"><p>Création FFST non préremplie : une fiche potentielle existe ou le contrôle global est indisponible. Retournez au lot pour vérifier avant toute création.</p></div>';
+            return;
+        }
+        $token = str_replace( '-', '', wp_generate_uuid4() );
+        set_transient( 'ufsc_ffst_draft_' . get_current_user_id() . '_' . $token, array( 'batch' => $batch_id, 'row' => $row_id, 'club' => $club_id ), 1800 );
         $data = array(
             'club_id' => $club_id,
             'nom' => (string) $row->last_name,
@@ -490,8 +548,9 @@ final class UFSC_LC_FFST_Resolution_Admin {
         echo 'Object.keys(fields).forEach(function(k){var el=document.querySelector("[name="+JSON.stringify(k)+"]");';
         echo 'if(!el)return;if(el.value && k!=="club_id" && k!=="statut")return;';
         echo 'el.value=fields[k];el.dispatchEvent(new Event("change",{bubbles:true}));});';
+        echo 'var nameField=document.querySelector("[name=nom]");var form=nameField&&nameField.closest("form");if(form){var hidden=document.createElement("input");hidden.type="hidden";hidden.name="ufsc_ffst_creation_token";hidden.value=' . wp_json_encode( $token ) . ';form.appendChild(hidden);}';
         echo 'var root=document.querySelector(".wrap");if(root){var note=document.createElement("div");note.className="notice notice-warning";';
-        echo 'note.textContent="Proposition basée sur le PDF FFST : vérifiez soigneusement la fiche avant toute création en brouillon. Aucun dossier, paiement ni contrôle réglementaire n’a été validé automatiquement.";root.insertBefore(note,root.firstChild);}})();</script>';
+        echo 'note.textContent="Proposition basée sur le fichier FFST : vérifiez soigneusement la fiche avant toute création en brouillon. Après enregistrement, revenez au lot et relancez le rapprochement. Aucun paiement ni contrôle réglementaire n’a été validé automatiquement.";root.insertBefore(note,root.firstChild);}})();</script>';
     }
 
 }
