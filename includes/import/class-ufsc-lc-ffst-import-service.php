@@ -726,13 +726,26 @@ class UFSC_LC_FFST_Import_Service {
 		$headers=fgetcsv($h,0,$del); if(is_array($headers)&&isset($headers[0]))$headers[0]=preg_replace('/^\xEF\xBB\xBF/','',(string)$headers[0]); $rows=array();
 		while(($vals=fgetcsv($h,0,$del))!==false){if(!array_filter($vals,'strlen'))continue;$r=array();foreach((array)$headers as $i=>$head)$r[(string)$head]=isset($vals[$i])?$vals[$i]:'';$rows[]=$r;}fclose($h);return $rows;
 	}
+    private function is_ffst_header(array $line){
+        $keys=array_map(array($this,'key'),array_values($line));
+        $has=static function($aliases)use($keys){return (bool)array_intersect($aliases,$keys);};
+        $identity=$has(array('nom et prenom','nom prenom'))||($has(array('nom','nom licencie','nom de famille','last name','surname'))&&$has(array('prenom','prenom licencie','first name','given name')));
+        return $identity && $has(array('n licence','n ffst','numero ffst','n licence ffst','licence ffst','licence','numero licence','numero de licence','numero licence ffst','licence number','license number','ffst number')) && $has(array('date de naissance','ne le','naissance','date naissance','birth date','date of birth')) && $has(array('club','nom club','association','nom du club','club name'));
+    }
 	private function parse_xlsx($path){
 		if(!class_exists('ZipArchive'))return new WP_Error('ffst_xlsx_zip_missing',__('ZipArchive requis pour XLSX.','ufsc-licence-competition'));
 		$z=new ZipArchive(); if(true!==$z->open($path))return new WP_Error('ffst_xlsx_open',__('XLSX illisible.','ufsc-licence-competition'));
 		$shared=array();$sx=$z->getFromName('xl/sharedStrings.xml');if($sx&&($x=simplexml_load_string($sx)))foreach($x->si as $si){$t=(string)$si->t;if(''===$t&&isset($si->r))foreach($si->r as $run)$t.=(string)$run->t;$shared[]=$t;}
 		$sheet=$z->getFromName('xl/worksheets/sheet1.xml');$z->close();if(!$sheet||!($x=simplexml_load_string($sheet)))return new WP_Error('ffst_xlsx_sheet',__('Premier onglet XLSX introuvable.','ufsc-licence-competition'));
 		$matrix=array();foreach($x->sheetData->row as $row){$line=array();foreach($row->c as $cell){preg_match('/^[A-Z]+/',(string)$cell['r'],$m);$col=$this->xlsx_col($m?$m[0]:'A');$v=isset($cell->v)?(string)$cell->v:'';if('s'===(string)$cell['t']&&isset($shared[(int)$v]))$v=$shared[(int)$v];if('inlineStr'===(string)$cell['t']){$v=(string)$cell->is->t;if(''===$v&&isset($cell->is->r))foreach($cell->is->r as $run)$v.=(string)$run->t;}$line[$col]=$v;}if($line){ksort($line);$matrix[]=$line;}}
-		if(count($matrix)<2)return array();$headers=array_shift($matrix);$rows=array();foreach($matrix as $line){$r=array();foreach($headers as $col=>$head)$r[(string)$head]=isset($line[$col])?$line[$col]:'';$rows[]=$r;}return $rows;
+        if(count($matrix)<2)return array();
+        $header_index=null;
+        foreach(array_slice($matrix,0,20,true) as $index=>$line){
+            if($this->is_ffst_header($line)){$header_index=$index;break;}
+        }
+        if(null===$header_index)return new WP_Error('ffst_xlsx_headers',__('Colonnes FFST indispensables non reconnues dans les 20 premières lignes du premier onglet.','ufsc-licence-competition'));
+        $headers=$matrix[$header_index];$rows=array();
+        foreach(array_slice($matrix,$header_index+1) as $line){if($this->is_ffst_header($line))continue;$r=array();foreach($headers as $col=>$head)$r[(string)$head]=isset($line[$col])?$line[$col]:'';$rows[]=$r;}return $rows;
 	}
 	private function parse_pdf($path){
 		if(!class_exists('\\Smalot\\PdfParser\\Parser'))return new WP_Error('ffst_pdf_parser_missing',__('Parseur PDF absent : utilisez le ZIP de production.','ufsc-licence-competition'));
