@@ -156,7 +156,7 @@ class UFSC_LC_FFST_Import_Service {
 	 *
 	 * @return array|WP_Error matched, processed, next_cursor, has_more
 	 */
-	public function reanalyse_not_found_chunk($batch_id,$after_id=0){
+	public function reanalyse_not_found_chunk($batch_id,$after_id=0,$include_conflicts=false){
 		global $wpdb;
 		$batch_id=absint($batch_id);
 		$after_id=absint($after_id);
@@ -166,7 +166,10 @@ class UFSC_LC_FFST_Import_Service {
 			return new WP_Error('ffst_batch_count_mismatch',__('Le lot présente une incohérence de données : réanalyse refusée sans modification.','ufsc-licence-competition'));
 		}
 		// 100 rows/request caps execution time and prevents request timeouts.
-		$rows=$wpdb->get_results($wpdb->prepare(
+		$rows=$include_conflicts ? $wpdb->get_results($wpdb->prepare(
+            "SELECT * FROM {$this->rows_table()} WHERE batch_id=%d AND match_status IN (%s,%s,%s) AND id>%d ORDER BY id ASC LIMIT 100",
+            $batch_id,self::NOT_FOUND,self::AMBIGUOUS,self::CONFLICT,$after_id
+        )) : $wpdb->get_results($wpdb->prepare(
 			"SELECT * FROM {$this->rows_table()} WHERE batch_id=%d AND match_status=%s AND id>%d ORDER BY id ASC LIMIT 100",
 			$batch_id,self::NOT_FOUND,$after_id
 		));
@@ -178,6 +181,7 @@ class UFSC_LC_FFST_Import_Service {
 				'ffst_number'=>(string)$row->ffst_number,'last_name'=>(string)$row->last_name,
 				'first_name'=>(string)$row->first_name,'birthdate'=>(string)$row->birthdate,
 				'club_name'=>(string)$row->club_name,
+                'sex'=>(string)($row->sex ?? ''),
 			);
 			$match=$this->resolve_match($d,absint($batch->season_end_year));
 			if(self::MATCHED!==$match['status']||!absint($match['licence_id']))continue;
@@ -195,7 +199,7 @@ class UFSC_LC_FFST_Import_Service {
 				'match_licence_id'=>absint($match['licence_id']),
 				'match_message'=>__('Identité retrouvée lors de la réanalyse du lot : à confirmer avant application.','ufsc-licence-competition'),
 				'previous_ffst_number'=>$match['previous_ffst'],
-			),array('id'=>absint($row->id),'batch_id'=>$batch_id,'match_status'=>self::NOT_FOUND),
+			),array('id'=>absint($row->id),'batch_id'=>$batch_id,'match_status'=>(string)$row->match_status),
 			array('%s','%d','%s','%s'),array('%d','%d','%s'));
 			if(false===$written)return new WP_Error('ffst_reanalyse_failed',__('Erreur de réanalyse du lot : les licences UFSC n’ont pas été modifiées.','ufsc-licence-competition'));
 			if(1===$written)$matched++;
@@ -207,7 +211,10 @@ class UFSC_LC_FFST_Import_Service {
 			'not_found_rows'=>$this->get_batch_status_count($batch_id,self::NOT_FOUND)
 		),array('id'=>$batch_id),array('%d','%d','%d','%d'),array('%d'));
 		if(false===$updated)return new WP_Error('ffst_reanalyse_counts',__('Compteurs du lot non actualisés. Les licences UFSC n’ont pas été modifiées.','ufsc-licence-competition'));
-		$has_more=0<(int)$wpdb->get_var($wpdb->prepare(
+		$has_more=$include_conflicts ? 0<(int)$wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(*) FROM {$this->rows_table()} WHERE batch_id=%d AND match_status IN (%s,%s,%s) AND id>%d",
+            $batch_id,self::NOT_FOUND,self::AMBIGUOUS,self::CONFLICT,$last_id
+        )) : 0<(int)$wpdb->get_var($wpdb->prepare(
 			"SELECT COUNT(*) FROM {$this->rows_table()} WHERE batch_id=%d AND match_status=%s AND id>%d",
 			$batch_id,self::NOT_FOUND,$last_id
 		));
