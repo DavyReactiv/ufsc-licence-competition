@@ -29,11 +29,11 @@ final class Event_Tariffs_Page {
         add_action( 'admin_post_ufsc_tariffs_export', array( __CLASS__, 'export' ) );
     }
     private static function auth( int $event_id = 0 ): void {
-        if ( ! current_user_can( 'manage_options' ) || ! current_user_can( \UFSC\Competitions\Capabilities::get_edit_capability() ) ) {
+        if ( ! function_exists( 'ufsc_lc_user_can' ) || ! ufsc_lc_user_can( 'ufsc_competitions_manage' ) ) {
             wp_die( 'Accès refusé.', '', array( 'response' => 403 ) );
         }
         if ( $event_id ) {
-            if ( function_exists( 'ufsc_lc_current_user_can_access_competition' ) &&
+            if ( ! function_exists( 'ufsc_lc_current_user_can_access_competition' ) ||
                 ! ufsc_lc_current_user_can_access_competition( $event_id ) ) {
                 wp_die( 'Compétition hors périmètre.', '', array( 'response' => 403 ) );
             }
