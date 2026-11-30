@@ -97,7 +97,7 @@ final class Event_Tariffs_Page {
         header( 'Content-Disposition: attachment; filename="' . $name . '"' );
         echo "\xEF\xBB\xBF";
         $out = fopen( 'php://output', 'w' );
-        foreach ( $rows as $row ) { fputcsv( $out, $row, ';' ); }
+        foreach ( $rows as $row ) { fputcsv( $out, array_map( static function($v){$v=(string)$v;return preg_match('/^[\s]*[=+\-@]/u',$v)?"'".$v:$v;},$row ), ';' ); }
         fclose( $out ); exit;
     }
     public static function template(): void {
@@ -182,8 +182,8 @@ final class Event_Tariffs_Page {
         if ( ! $rows ) { wp_die( 'Aucun tarif.', '', array( 'response' => 400 ) ); }
         $existing = (array) get_option( self::key( $id ), array() );
         $backup = array( 'saved_at' => current_time('mysql'), 'user_id' => get_current_user_id(), 'rows' => $existing );
-        update_option( 'ufsc_competition_tariffs_backup_' . $id, $backup, false );
-        update_option( self::key( $id ), $rows, false );
+        if ( ! update_option( 'ufsc_competition_tariffs_backup_' . $id, $backup, false ) && get_option( 'ufsc_competition_tariffs_backup_' . $id ) !== $backup ) { wp_die('Sauvegarde de la grille précédente impossible. Aucun remplacement.','',array('response'=>500)); }
+        if ( ! update_option( self::key( $id ), $rows, false ) && get_option( self::key( $id ) ) !== $rows ) { wp_die('Enregistrement des tarifs impossible.','',array('response'=>500)); }
         set_transient( 'ufsc_tariffs_notice_' . get_current_user_id(), count($rows) . ' tarifs importés. Une sauvegarde de la grille précédente a été conservée.', 120 );
         wp_safe_redirect( admin_url( 'admin.php?page=' . self::SLUG . '&competition_id=' . $id ) ); exit;
     }
