@@ -439,7 +439,7 @@ class UFSC_LC_FFST_Import_Service {
 			$master=$wpdb->get_row($wpdb->prepare(
 				"SELECT id,{$names} AS last_name,prenom AS first_name,date_naissance AS birthdate,numero_licence_ffst,".implode(',',array_map(static function($field){return "`{$field}`";},$season_columns))." FROM {$lt} WHERE id=%d LIMIT 1",$id
 			));
-			if(!$master||$this->norm($master->last_name)!==$this->norm($row->last_name)||$this->norm($master->first_name)!==$this->norm($row->first_name)||(string)$master->birthdate!==(string)$row->birthdate){
+			if(!$master||$this->norm($master->first_name)!==$this->norm($row->first_name)||(string)$master->birthdate!==(string)$row->birthdate){
 				return new WP_Error('ffst_identity_changed',sprintf(__('Identité non vérifiée pour la licence UFSC #%d : aucune modification.','ufsc-licence-competition'),$id));
 			}
             // Re-check the exact same club/identity/season resolution on the
