@@ -972,8 +972,16 @@ class UFSC_LC_FFST_Import_Service {
 			return array('status'=>self::AMBIGUOUS,'licence_id'=>0,'message'=>__('Trop de candidats pour cette date de naissance : vérification manuelle obligatoire.','ufsc-licence-competition'),'previous_ffst'=>'');
 		}
 		$candidates=array_values(array_filter($birth_candidates,function($candidate)use($d){
-			return $this->norm((string)$candidate->last_name)===$this->norm($d['last_name'])
-				&& $this->norm((string)$candidate->first_name)===$this->norm($d['first_name']);
+			$source_last=$this->norm($d['last_name']);
+            $target_last=$this->norm((string)$candidate->last_name);
+            $exact=$source_last===$target_last;
+            // Accept an omitted trailing surname only with exact given name,
+            // birth date (SQL), club, and the later season/number/sex checks.
+            $compound=strlen($source_last)>=4 && strpos($target_last,$source_last.' ')===0
+                && ''!==trim((string)$d['club_name'])
+                && $this->norm($d['club_name'])===$this->norm((string)$candidate->club_name);
+            return ($exact || $compound)
+                && $this->norm((string)$candidate->first_name)===$this->norm($d['first_name']);
 		}));
 
 		// Restrict duplicate identities to the season explicitly selected for the
@@ -1047,7 +1055,9 @@ class UFSC_LC_FFST_Import_Service {
 		return array(
 			'status'=>self::MATCHED,
 			'licence_id'=>$candidate->id,
-			'message'=>__('Correspondance sûre identité + naissance + saison + club.','ufsc-licence-competition'),
+			'message'=>(''!==$prev && 0===strcasecmp($prev,$d['ffst_number']))
+                ? __('Numéro FFST déjà associé : identité, naissance et saison concordantes.','ufsc-licence-competition')
+                : __('Correspondance sûre identité + naissance + saison + club.','ufsc-licence-competition'),
 			'previous_ffst'=>$prev
 		);
 	}
