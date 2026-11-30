@@ -88,34 +88,21 @@ add_action( 'edit_user_profile_update', 'ufsc_lc_competitions_save_scope_profile
 
 if ( ! function_exists( 'ufsc_lc_competitions_assert_object_in_scope' ) ) {
 	function ufsc_lc_competitions_assert_object_in_scope( $object_region ): void {
-		$scope = ufsc_lc_competitions_get_user_scope_region();
-		if ( null === $scope || '' === $scope ) {
-			return;
-		}
-
-		$object_region = is_string( $object_region ) ? sanitize_key( $object_region ) : '';
-
-		if ( '' === $object_region || $object_region !== $scope ) {
-			wp_die( esc_html__( 'Accès refusé.', 'ufsc-licence-competition' ), '', array( 'response' => 403 ) );
-		}
+		if ( ufsc_lc_competitions_user_has_all_regions() ) { return; }
+        if ( ! function_exists( 'ufsc_lc_user_can_access_region' ) || ! is_string( $object_region ) || trim( $object_region ) === '' || ! ufsc_lc_user_can_access_region( $object_region ) ) {
+            wp_die( esc_html__( 'Accès refusé.', 'ufsc-licence-competition' ), '', array( 'response' => 403 ) );
+        }
 	}
 }
 
 if ( ! function_exists( 'ufsc_lc_competitions_apply_scope_to_query_args' ) ) {
 	function ufsc_lc_competitions_apply_scope_to_query_args( array $args ): array {
-		$scope = ufsc_lc_competitions_get_user_scope_region();
-		if ( null === $scope || '' === $scope ) {
-			return $args;
-		}
-
-		$regions = function_exists( 'ufsc_lc_current_user_allowed_regions' ) ? ufsc_lc_current_user_allowed_regions() : array( $scope );
-		if ( null === $regions ) {
-			return $args;
-		}
-		$args['scope_regions'] = is_array( $regions ) ? $regions : array( $scope );
-		$args['scope_region']  = $scope;
-
-		return $args;
+		$regions = function_exists( 'ufsc_lc_current_user_allowed_regions' ) ? ufsc_lc_current_user_allowed_regions() : array();
+        if ( null === $regions ) { return $args; }
+        // An impossible region sentinel preserves deny-by-default even for legacy consumers.
+        $args['scope_regions'] = is_array( $regions ) && $regions ? $regions : array( '__ufsc_no_region_access__' );
+        $args['scope_region'] = reset( $args['scope_regions'] );
+        return $args;
 	}
 }
 
