@@ -257,6 +257,9 @@ class UFSC_LC_FFST_Import_Page {
                         <?php else: ?><p>Statuts UFSC Gestion indisponibles : aucun chiffre de validation estimé.</p><?php endif; ?>
                         </div>
                         <p class="description">Compteurs du lot entier, indépendants des filtres. Un numéro rapproché ne vaut pas validation administrative.</p>
+                        <?php if(class_exists('UFSC_LC_FFST_Resolution_Admin',false) && UFSC_LC_FFST_Resolution_Admin::allowed()): ?>
+                            <p><a class="button button-secondary" href="<?php echo esc_url(wp_nonce_url(admin_url('admin-post.php?action=ufsc_lc_ffst_export_report&batch_id='.absint($batch_id)),'ufsc_ffst_report_'.absint($batch_id))); ?>">Exporter le rapport complet de synchronisation (CSV)</a></p>
+                        <?php endif; ?>
                     </section>
                     <nav class="ufsc-ffst-metrics" aria-label="Filtrer les lignes du lot">
                         <?php
