@@ -99,7 +99,7 @@ final class Premium_Event_Import_Page {
         header('Content-Disposition: attachment; filename="' . $file . '"');
         echo "\xEF\xBB\xBF";
         $f=fopen('php://output','w');
-        foreach($rows as $row){ fputcsv($f,$row,';'); }
+        foreach($rows as $row){ fputcsv($f,array_map(static function($v){$v=(string)$v;return preg_match('/^[\s]*[=+\-@]/u',$v)?"'".$v:$v;},$row),';'); }
         fclose($f); exit;
     }
     public static function template(): void {
@@ -167,6 +167,7 @@ final class Premium_Event_Import_Page {
     }
     public static function create(): void {
         self::auth(); check_admin_referer('ufsc_premium_event_create');
+        if (!\UFSC\Competitions\Capabilities::user_can_create()) wp_die('Création non autorisée.','',array('response'=>403));
         $key='ufsc_premium_event_draft_'.get_current_user_id();
         $draft=get_transient($key);
         if(!is_array($draft)||!empty($draft['errors'])) wp_die('Prévisualisation valide requise.', '', array('response'=>400));
@@ -181,21 +182,26 @@ final class Premium_Event_Import_Page {
             $row['name'], $row['season'], $row['event_start_datetime']
         ));
         if ($existing) wp_die('Événement déjà présent (ID '.absint($existing).'). Import annulé pour éviter un doublon.', '', array('response'=>409));
-        $fields=array_diff_key($row,array_flip(self::extras()));
-        unset($fields['status']); // always draft, never publish by import
-        $fields=array_filter($fields,static function($v){return $v!=='';});
-        $fields['status']='draft';
-        $fields['created_by']=get_current_user_id(); $fields['updated_by']=get_current_user_id();
-        $fields['created_at']=current_time('mysql'); $fields['updated_at']=current_time('mysql');
-        // Drop unrecognized columns for backwards compatibility with old installs.
-        $actual=$wpdb->get_col("SHOW COLUMNS FROM {$table}",0);
-        $fields=array_intersect_key($fields,array_flip((array)$actual));
-        $ok=$wpdb->insert($table,$fields);
-        if(!$ok) wp_die('La création de l’événement a échoué. Aucun plateau modifié.', '', array('response'=>500));
-        $id=(int)$wpdb->insert_id;
-        $extra=array();
-        foreach(self::extras() as $keyname) $extra[$keyname]=(string)($row[$keyname]??'');
-        update_option('ufsc_competition_premium_meta_'.$id,$extra,false);
+        if(!empty($wpdb->last_error))wp_die('Contrôle des doublons indisponible.','',array('response'=>500));
+        $repo=new \UFSC\Competitions\Repositories\CompetitionRepository();
+        $id=$repo->save(array('name'=>$row['name'],'discipline'=>$row['discipline'],'type'=>$row['type'],'season'=>$row['season'],'event_start_datetime'=>$row['event_start_datetime'],'status'=>'draft'));
+        if(!$id)wp_die('Création native impossible.','',array('response'=>500));
+        $meta=array(
+            'lieu_name'=>$row['venue_name'],
+            'lieu_address'=>implode(', ',array_filter(array($row['venue_address1'],$row['venue_address2'],$row['venue_postcode'],$row['venue_city'],$row['venue_region']))),
+            'weighin_start'=>$row['weighin_start_datetime'],'weighin_end'=>$row['weighin_end_datetime'],
+            'event_end_estimated'=>$row['event_end_datetime'],
+            'registration_deadline'=>$row['registration_close_datetime'] ?: ($row['registration_deadline'] ? $row['registration_deadline'].' 23:59:59' : ''),
+            'organizer_contact_name'=>$row['contact_name'],'organizer_phone'=>$row['contact_phone'],'organizer_email'=>$row['contact_email'],
+            'club_notes'=>$row['notes_complementaires'],'notes_club_format'=>'plain','require_valid_license'=>true,'public_read'=>false
+        );
+        $saved=\UFSC\Competitions\Services\CompetitionMeta::save($id,$meta);
+        // Preserve the full original import for fields not supported by native metadata.
+        $source_saved=update_option('ufsc_competition_premium_meta_'.$id,$row,false);
+        if(!$saved || !$source_saved){
+            delete_transient($key);
+            wp_die('Événement brouillon #'.absint($id).' créé, mais métadonnées incomplètes. Ouvrez la fiche native pour corriger ; ne réimportez pas.','',array('response'=>500));
+        }
         delete_transient($key);
         set_transient('ufsc_premium_event_notice_'.get_current_user_id(),'Événement brouillon #'.$id.' créé. La grille tarifaire peut être importée séparément.',120);
         wp_safe_redirect(admin_url('admin.php?page='.self::SLUG)); exit;
@@ -209,7 +215,7 @@ final class Premium_Event_Import_Page {
         if(!$event) wp_die('Événement introuvable.','',array('response'=>404));
         $meta=get_option('ufsc_competition_premium_meta_'.$id,array());
         $line=array();
-        foreach(self::columns() as $col) $line[]=(string)($meta[$col]??$event[$col]??'');
+        foreach(self::columns() as $col) $line[]=(string)($event[$col]??$meta[$col]??'');
         self::csv('ufsc-evenement-'.$id.'.csv',array(self::columns(),$line));
     }
 }
