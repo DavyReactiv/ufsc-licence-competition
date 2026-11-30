@@ -46,7 +46,7 @@ class UFSC_LC_FFST_Import_Page {
 		$service=new UFSC_LC_FFST_Import_Service();
         $cursor=isset($_POST['after_id'])?absint($_POST['after_id']):0;
         $previous_total=isset($_POST['matched_total'])?min(1000000,absint($_POST['matched_total'])):0;
-        $result=$service->reanalyse_not_found_chunk($batch_id,$cursor);
+        $result=$service->reanalyse_not_found_chunk($batch_id,$cursor,true);
         if(is_wp_error($result))$this->redirect_notice('error',$result->get_error_message(),$batch_id);
         $args=array(
             'page'=>self::PAGE_SLUG,'batch_id'=>$batch_id,
@@ -112,7 +112,7 @@ class UFSC_LC_FFST_Import_Page {
 		if(is_wp_error($result)) $this->redirect_notice('error',$result->get_error_message(),$batch_id);
         // Rapprochement FFST = numéro inscrit, PAS encore statut UFSC validé.
         // Passage immédiat à l'écran de confirmation pour les administrateurs.
-        if ( (int) $result > 0 && class_exists( 'UFSC_FFST_Batch_Validation', false ) && current_user_can( 'manage_options' ) ) {
+        if ( (int) $result > 0 && 0 === $service->get_batch_status_count($batch_id,UFSC_LC_FFST_Import_Service::MATCHED) && class_exists( 'UFSC_FFST_Batch_Validation', false ) && current_user_can( 'manage_options' ) ) {
             wp_safe_redirect( add_query_arg( array(
                 'page' => 'ufsc-ffst-validation',
                 'batch_id' => $batch_id,
@@ -290,7 +290,7 @@ class UFSC_LC_FFST_Import_Page {
                             </p>
                         </div>
                     <?php endif; ?>
-                    <?php if($counts_consistent && (int)$batch->not_found_rows>0): ?>
+                    <?php if($counts_consistent && ((int)$batch->not_found_rows+(int)$batch->ambiguous_rows+(int)$batch->conflict_rows)>0): ?>
                         <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" style="margin:12px 0">
                             <input type="hidden" name="action" value="ufsc_lc_ffst_reanalyse">
                             <input type="hidden" name="batch_id" value="<?php echo esc_attr(absint($batch->id)); ?>">
@@ -298,11 +298,11 @@ class UFSC_LC_FFST_Import_Page {
                             <input type="hidden" name="matched_total" value="<?php echo esc_attr(!empty($_GET['ffst_reanalyse_more'])?absint($_GET['ffst_reanalyse_matched']??0):0); ?>">
                             <?php wp_nonce_field('ufsc_lc_ffst_reanalyse_'.$batch->id,'ufsc_lc_ffst_reanalyse_nonce'); ?>
                             <?php $resume_reanalyse=!empty($_GET['ffst_reanalyse_more']) && absint($_GET['ffst_reanalyse_cursor']??0)>0; ?>
-                            <?php submit_button($resume_reanalyse?__('Continuer la réanalyse (100 lignes suivantes)','ufsc-licence-competition'):__('Relancer les introuvables (100 lignes par étape)','ufsc-licence-competition'),'secondary','submit',false,array('onclick'=>"return confirm('Vérifier les lignes introuvables de cette étape, sans modifier les fiches UFSC ?');")); ?>
+                            <?php submit_button($resume_reanalyse?__('Continuer la réanalyse (100 lignes suivantes)','ufsc-licence-competition'):__('Réanalyser les anomalies (100 lignes par étape)','ufsc-licence-competition'),'secondary','submit',false,array('onclick'=>"return confirm('Vérifier les lignes non résolues de cette étape, sans modifier les fiches UFSC ?');")); ?>
                             <?php if($resume_reanalyse): ?>
                                 <a class="button" href="<?php echo esc_url(add_query_arg(array('page'=>self::PAGE_SLUG,'batch_id'=>$batch_id,'ffst_status'=>'not_found','ffst_page'=>1),admin_url('admin.php'))); ?>">Recommencer depuis le début</a>
                             <?php endif; ?>
-                            <p class="description"><?php esc_html_e('Vérifie les variantes de traits d’union et d’espaces dans les prénoms. L’identité complète, la date de naissance et la saison restent vérifiées ; aucune licence n’est créée ou validée automatiquement.','ufsc-licence-competition'); ?></p>
+                            <p class="description"><?php esc_html_e('Vérifie les introuvables, les ambiguïtés et les conflits ; les doublons réels restent bloqués. L’identité complète, la date de naissance et la saison restent vérifiées ; aucune licence n’est créée ou validée automatiquement.','ufsc-licence-competition'); ?></p>
                         </form>
                     <?php endif; ?>
 					<style>
@@ -441,7 +441,7 @@ class UFSC_LC_FFST_Import_Page {
                         var scopeControls=Array.prototype.slice.call(document.querySelectorAll('input[name="ffst_selection_scope"]'));
                         var applyForm=document.getElementById('ufsc-ffst-apply-form');
                         if(applyForm)applyForm.addEventListener('submit',function(event){
-                            var globalSelected=scopeControls.some(function(c){return c.checked&&c.value==='all_filtered';});
+                            var globalSelected=scopeControls.some(function(c){return c.checked&&(c.value==='all_filtered'||c.value==='next_chunk');});
                             var selected=rows.some(function(r){var c=r.querySelector('input[name="selected_row_ids[]"]');return c&&c.checked;});
                             if(!globalSelected&&!selected){event.preventDefault();window.alert('Sélectionnez au moins une correspondance à rapprocher.');}
                         });
