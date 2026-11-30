@@ -160,10 +160,12 @@ class UFSC_LC_FFST_Import_Page {
         $rows=$batch?$service->get_batch_rows_filtered($batch_id,$status_filter,$lot_search,$per_page,$offset,$club_filter):array();
 		$counts_consistent=$batch?((int)$batch->total_rows===(int)$actual_rows):true;
         $matched_count=0;$unknown_count=0;$applied_count=0;
+        $master_summary=array('available'=>false);
         if($batch){
             $matched_count=$service->get_batch_status_count($batch_id,UFSC_LC_FFST_Import_Service::MATCHED);
             $applied_count=$service->get_batch_status_count($batch_id,UFSC_LC_FFST_Import_Service::APPLIED);
             $unknown_count=$service->get_batch_unknown_status_count($batch_id);
+            $master_summary=$service->get_batch_master_status_summary($batch_id);
         }
 		$season=$this->active_season_end_year();
 		?>
@@ -242,6 +244,20 @@ class UFSC_LC_FFST_Import_Page {
                             <?php if(''!==$lot_search): ?>Recherche : <strong><?php echo esc_html($lot_search); ?></strong>.<?php endif; ?>
                         </div>
                     <?php endif; ?>
+                    <section class="ufsc-ffst-master-summary" aria-label="État réel des licences UFSC" style="border:1px solid #dcdcde;border-radius:10px;padding:16px;margin:16px 0;background:#fff">
+                        <h3 style="margin-top:0">Centre de synchronisation — état réel du lot</h3>
+                        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px">
+                        <?php foreach(array('Lignes importées'=>$actual_rows,'Numéros rapprochés'=>$applied_count,'À rapprocher'=>$matched_count) as $label=>$value): ?>
+                            <div style="padding:12px;border:1px solid #e2e8f0;border-radius:8px"><strong style="font-size:24px;display:block"><?php echo esc_html($value); ?></strong><?php echo esc_html($label); ?></div>
+                        <?php endforeach; ?>
+                        <?php if(!empty($master_summary['available'])): ?>
+                            <?php foreach(array('Rapprochées et validées UFSC'=>'validated','Rapprochées en attente ou brouillon'=>'pending','Rapprochées à contrôler'=>'review') as $label=>$key): ?>
+                            <div style="padding:12px;border:1px solid #e2e8f0;border-radius:8px"><strong style="font-size:24px;display:block"><?php echo esc_html($master_summary[$key]); ?></strong><?php echo esc_html($label); ?></div>
+                            <?php endforeach; ?>
+                        <?php else: ?><p>Statuts UFSC Gestion indisponibles : aucun chiffre de validation estimé.</p><?php endif; ?>
+                        </div>
+                        <p class="description">Compteurs du lot entier, indépendants des filtres. Un numéro rapproché ne vaut pas validation administrative.</p>
+                    </section>
                     <nav class="ufsc-ffst-metrics" aria-label="Filtrer les lignes du lot">
                         <?php
                         $metric_items = array(
@@ -386,7 +402,7 @@ class UFSC_LC_FFST_Import_Page {
 									<div role="cell"><?php echo esc_html($row->first_name?:'—'); ?></div>
 									<div role="cell"><?php echo esc_html($row->birthdate?:'—'); ?></div>
 									<div role="cell"><?php echo esc_html($row->club_name?:'—'); ?></div>
-									<div role="cell"><?php echo $row->match_licence_id?esc_html('#'.(int)$row->match_licence_id):'—'; ?></div>
+									<div role="cell"><?php if($row->match_licence_id && current_user_can('manage_options') && class_exists('UFSC_SQL_Admin',false)): ?><a href="<?php echo esc_url(add_query_arg(array('page'=>'ufsc_lc_licences','action'=>'view','licence_id'=>absint($row->match_licence_id)),admin_url('admin.php'))); ?>" target="_blank" rel="noopener"><?php echo esc_html('#'.(int)$row->match_licence_id); ?></a><?php else: ?><?php echo $row->match_licence_id?esc_html('#'.(int)$row->match_licence_id):'—'; ?><?php endif; ?></div>
 									<div role="cell"><?php echo $this->status_badge($row->match_status); ?>
                                         <?php if ('matched' === $row->match_status && !empty($row->previous_ffst_number) && 0 === strcasecmp(trim((string)$row->previous_ffst_number), trim((string)$row->ffst_number))) : ?>
                                             <br><strong><?php echo esc_html__('Numéro FFST déjà enregistré — à confirmer dans ce lot', 'ufsc-licence-competition'); ?></strong>
