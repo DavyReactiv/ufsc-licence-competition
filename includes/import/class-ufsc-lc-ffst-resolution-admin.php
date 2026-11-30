@@ -12,6 +12,7 @@ final class UFSC_LC_FFST_Resolution_Admin {
         add_action( 'admin_post_ufsc_lc_ffst_remove_club_alias', array( __CLASS__, 'remove_alias' ) );
         add_action( 'admin_post_ufsc_lc_ffst_manual_match', array( __CLASS__, 'save_match' ) );
         add_action( 'admin_post_ufsc_lc_ffst_export_unmatched', array( __CLASS__, 'export_unmatched' ) );
+        add_action( 'admin_post_ufsc_lc_ffst_export_report', array( __CLASS__, 'export_report' ) );
         add_action( 'admin_enqueue_scripts', array( __CLASS__, 'enqueue_css' ) );
         add_action( 'wp_ajax_ufsc_lc_ffst_club_search', array( __CLASS__, 'ajax_club_search' ) );
         add_action( 'admin_footer', array( __CLASS__, 'draft_prefill' ) );
@@ -433,6 +434,50 @@ final class UFSC_LC_FFST_Resolution_Admin {
         $value = (string) $value;
         // Prevent formula injection when CSV is opened with spreadsheet apps.
         return preg_match( '/^[\s]*[=+\-@]/u', $value ) ? "'" . $value : $value;
+    }
+
+    public static function export_report() {
+        if ( ! self::allowed() ) { wp_die( 'Accès refusé.', '', array( 'response' => 403 ) ); }
+        $batch_id = absint( $_GET['batch_id'] ?? 0 );
+        check_admin_referer( 'ufsc_ffst_report_' . $batch_id );
+        $service = new UFSC_LC_FFST_Import_Service();
+        if ( ! $service->get_batch( $batch_id ) ) { wp_die( 'Lot introuvable.', '', array( 'response' => 404 ) ); }
+        global $wpdb;
+        $table = $wpdb->prefix . 'ufsc_lc_ffst_import_rows';
+        $master = $wpdb->prefix . 'ufsc_licences';
+        // Write to a temporary stream first: never deliver a silently truncated report.
+        $stream = fopen( 'php://temp/maxmemory:2097152', 'w+' );
+        if ( ! $stream ) { wp_die( 'Rapport indisponible.', '', array( 'response' => 500 ) ); }
+        fputcsv( $stream, array( 'Lot', 'Numero FFST', 'Nom', 'Prenom', 'Naissance', 'Club FFST', 'Licence UFSC candidate', 'Etat du rapprochement', 'Numero UFSC concordant', 'Statut actuel UFSC', 'Controle' ), ';' );
+        $cursor = 0;
+        $written = 0;
+        $expected = $service->get_batch_row_count( $batch_id );
+        do {
+            $rows = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} WHERE batch_id=%d AND id>%d ORDER BY id ASC LIMIT 250", $batch_id, $cursor ) );
+            if ( ! is_array( $rows ) || ! empty( $wpdb->last_error ) ) { fclose( $stream ); wp_die( 'Lecture du lot interrompue.', '', array( 'response' => 500 ) ); }
+            $ids = array_values( array_unique( array_filter( array_map( static function($row){ return absint($row->match_licence_id); }, $rows ) ) ) );
+            $people = array();
+            if ( $ids ) {
+                $records = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$master} WHERE id IN (" . implode(',',array_fill(0,count($ids),'%d')) . ")", ...$ids ) );
+                if ( ! is_array( $records ) || ! empty( $wpdb->last_error ) ) { fclose( $stream ); wp_die( 'Lecture UFSC interrompue.', '', array( 'response' => 500 ) ); }
+                foreach ( $records as $person ) { $people[absint($person->id)] = $person; }
+            }
+            foreach ( $rows as $row ) {
+                $cursor = absint( $row->id );
+                $person = $people[absint($row->match_licence_id)] ?? null;
+                $number_ok = $person && !empty($row->ffst_number) && 0===strcasecmp(trim((string)$row->ffst_number),trim((string)($person->numero_licence_ffst??'')));
+                $status = $person && function_exists('ufsc_get_licence_status_from_record') ? ufsc_get_licence_status_from_record($person) : 'indisponible';
+                $fields=array($batch_id,$row->ffst_number,$row->last_name,$row->first_name,$row->birthdate,$row->club_name,$row->match_licence_id,$row->match_status,$person?($number_ok?'oui':'non'):'indisponible',$status,$row->match_message);
+                if ( false === fputcsv($stream,array_map(array(__CLASS__,'escape_csv_cell'),$fields),';') ) { fclose($stream);wp_die('Ecriture du rapport interrompue.','',array('response'=>500)); }
+                $written++;
+            }
+        } while(count($rows)===250);
+        if($written!==$expected || $service->get_batch_row_count($batch_id)!==$expected){fclose($stream);wp_die('Le lot a changé pendant la lecture. Actualisez puis recommencez.','',array('response'=>409));}
+        rewind($stream);
+        nocache_headers();
+        header('Content-Type: text/csv; charset=UTF-8');
+        header('Content-Disposition: attachment; filename="ufsc-ffst-rapport-'.$batch_id.'.csv"');
+        fpassthru($stream);fclose($stream);exit;
     }
 
     public static function export_unmatched() {
