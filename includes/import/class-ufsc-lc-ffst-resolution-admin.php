@@ -162,7 +162,7 @@ final class UFSC_LC_FFST_Resolution_Admin {
         if ( absint( $verified[ $key ]['club_id'] ?? 0 ) !== $club_id ) { wp_die( 'Association non enregistrée.', '', array( 'response' => 500 ) ); }
         // Reanalysis only touches the staged FFST import. An administrator
         // can resume after this first bounded chunk, even for >500 cases.
-        $res = $service->reanalyse_not_found_chunk( $batch_id, 0 );
+        $res = $service->reanalyse_not_found_chunk( $batch_id, 0, true );
         $args = array( 'ffst_resolved' => is_wp_error( $res ) ? 'club_saved' : 'rescanned' );
         if ( ! is_wp_error( $res ) ) {
             $args['ffst_found'] = absint( $res['matched'] );
@@ -420,7 +420,7 @@ final class UFSC_LC_FFST_Resolution_Admin {
             }
             $draft_url = add_query_arg( array( 'page' => 'ufsc_lc_licences', 'action' => 'new', 'ffst_draft_batch' => absint( $batch->id ), 'ffst_draft_row' => absint( $row->id ), 'ffst_target_club' => $club_id, 'ffst_draft_nonce' => wp_create_nonce( 'ffst_draft_' . absint( $batch->id ) . '_' . absint( $row->id ) ) ), admin_url( 'admin.php' ) );
             // Fail closed on lookup errors and potential same-season duplicates.
-            if ( 'not_found' === $row->match_status && ! is_wp_error( $candidates ) && ! $candidates && ! $direct_id && self::draft_absence_confirmed( $row, $batch ) ) {
+            if ( 'not_found' === $row->match_status && ! is_wp_error( $candidates ) && ! $direct_id && self::draft_absence_confirmed( $row, $batch ) ) {
                 echo '<p><a class="button button-primary" target="_blank" rel="noopener" href="' . esc_url( $draft_url ) . '">Préparer une nouvelle licence brouillon</a></p>';
             } else {
                 echo '<p class="ufsc-ffst-warning">Création non proposée : vérifiez les fiches candidates ou résolvez le conflit avant de créer une licence.</p>';
@@ -476,13 +476,29 @@ final class UFSC_LC_FFST_Resolution_Admin {
         global $wpdb;
         if ( ! $row || ! $batch || 'not_found' !== $row->match_status || empty( $row->birthdate ) || empty( $row->last_name ) || empty( $row->first_name ) || empty( $row->ffst_number ) ) { return false; }
         $table = $wpdb->prefix . 'ufsc_licences';
-        // Conservative cross-club check: even an uncertain same-birthdate
-        // candidate must be reviewed before opening a new draft.
+        // Check the federal number across all seasons and compare identities
+        // across all clubs. A shared birth date alone is not a duplicate.
         $matches = $wpdb->get_results( $wpdb->prepare(
-            "SELECT id FROM {$table} WHERE date_naissance=%s OR UPPER(numero_licence_ffst)=%s LIMIT 1",
+            "SELECT * FROM {$table} WHERE date_naissance=%s OR UPPER(numero_licence_ffst)=%s LIMIT 501",
             $row->birthdate, strtoupper( trim( $row->ffst_number ) )
         ) );
-        return is_array( $matches ) && empty( $wpdb->last_error ) && ! $matches;
+        if ( ! is_array( $matches ) || ! empty( $wpdb->last_error ) || count( $matches ) > 500 ) { return false; }
+        $normal = static function ( $value ) {
+            return strtoupper( trim( preg_replace( '/[^\\p{L}\\p{N}]+/u', ' ', remove_accents( (string) $value ) ) ) );
+        };
+        $last = $normal( $row->last_name );
+        $first = $normal( $row->first_name );
+        if ( '' === $last || '' === $first ) { return false; }
+        foreach ( $matches as $person ) {
+            if ( 0 === strcasecmp( trim( (string) ( $person->numero_licence_ffst ?? '' ) ), trim( (string) $row->ffst_number ) ) ) { return false; }
+            $person_last = $normal( $person->nom ?? $person->nom_licence ?? '' );
+            $person_first = $normal( $person->prenom ?? '' );
+            if ( '' === $person_last || '' === $person_first ) { return false; }
+            // Potential compound surname or swapped name: retain manual review.
+            $same_last = $last === $person_last || strpos( $last, $person_last . ' ' ) === 0 || strpos( $person_last, $last . ' ' ) === 0;
+            if ( ( $same_last && $first === $person_first ) || ( $last === $person_first && $first === $person_last ) ) { return false; }
+        }
+        return true;
     }
 
     public static function created_draft_notice() {
