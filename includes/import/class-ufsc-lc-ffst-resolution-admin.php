@@ -418,7 +418,7 @@ final class UFSC_LC_FFST_Resolution_Admin {
             }
             $draft_url = add_query_arg( array( 'page' => 'ufsc_lc_licences', 'action' => 'new', 'ffst_draft_batch' => absint( $batch->id ), 'ffst_draft_row' => absint( $row->id ), 'ffst_target_club' => $club_id, 'ffst_draft_nonce' => wp_create_nonce( 'ffst_draft_' . absint( $batch->id ) . '_' . absint( $row->id ) ) ), admin_url( 'admin.php' ) );
             // Fail closed on lookup errors and potential same-season duplicates.
-            if ( 'not_found' === $row->match_status && ! is_wp_error( $candidates ) && ! $candidates && ! $direct_id ) {
+            if ( 'not_found' === $row->match_status && ! is_wp_error( $candidates ) && ! $candidates && ! $direct_id && self::draft_absence_confirmed( $row, $batch ) ) {
                 echo '<p><a class="button button-primary" target="_blank" rel="noopener" href="' . esc_url( $draft_url ) . '">Préparer une nouvelle licence brouillon</a></p>';
             } else {
                 echo '<p class="ufsc-ffst-warning">Création non proposée : vérifiez les fiches candidates ou résolvez le conflit avant de créer une licence.</p>';
@@ -470,6 +470,19 @@ final class UFSC_LC_FFST_Resolution_Admin {
      * Pre-fill existing UFSC Gestion native "new licence" screen. A separate
      * user confirmation and its own validation are still required to create.
      */
+    private static function draft_absence_confirmed( $row, $batch ) {
+        global $wpdb;
+        if ( ! $row || ! $batch || 'not_found' !== $row->match_status || empty( $row->birthdate ) || empty( $row->last_name ) || empty( $row->first_name ) || empty( $row->ffst_number ) ) { return false; }
+        $table = $wpdb->prefix . 'ufsc_licences';
+        // Conservative cross-club check: even an uncertain same-birthdate
+        // candidate must be reviewed before opening a new draft.
+        $matches = $wpdb->get_results( $wpdb->prepare(
+            "SELECT id FROM {$table} WHERE date_naissance=%s OR UPPER(numero_licence_ffst)=%s LIMIT 1",
+            $row->birthdate, strtoupper( trim( $row->ffst_number ) )
+        ) );
+        return is_array( $matches ) && empty( $wpdb->last_error ) && ! $matches;
+    }
+
     public static function draft_prefill() {
         if ( ! self::allowed() ) { return; }
         $page = sanitize_key( wp_unslash( $_GET['page'] ?? '' ) );
@@ -484,7 +497,10 @@ final class UFSC_LC_FFST_Resolution_Admin {
         $service = new UFSC_LC_FFST_Import_Service();
         $batch = $service->get_batch( $batch_id );
         $row = $batch ? self::row( $batch_id, $row_id ) : null;
-        if ( ! $row || ! in_array( $row->match_status, array( 'not_found', 'ambiguous' ), true ) ) { return; }
+        if ( ! self::draft_absence_confirmed( $row, $batch ) ) {
+            echo '<div class="notice notice-error"><p>Création FFST non préremplie : une fiche potentielle existe ou le contrôle global est indisponible. Retournez au lot pour vérifier avant toute création.</p></div>';
+            return;
+        }
         $data = array(
             'club_id' => $club_id,
             'nom' => (string) $row->last_name,
@@ -497,7 +513,7 @@ final class UFSC_LC_FFST_Resolution_Admin {
         echo 'if(!el)return;if(el.value && k!=="club_id" && k!=="statut")return;';
         echo 'el.value=fields[k];el.dispatchEvent(new Event("change",{bubbles:true}));});';
         echo 'var root=document.querySelector(".wrap");if(root){var note=document.createElement("div");note.className="notice notice-warning";';
-        echo 'note.textContent="Proposition basée sur le PDF FFST : vérifiez soigneusement la fiche avant toute création en brouillon. Aucun dossier, paiement ni contrôle réglementaire n’a été validé automatiquement.";root.insertBefore(note,root.firstChild);}})();</script>';
+        echo 'note.textContent="Proposition basée sur le fichier FFST : vérifiez soigneusement la fiche avant toute création en brouillon. Après enregistrement, revenez au lot et relancez le rapprochement. Aucun paiement ni contrôle réglementaire n’a été validé automatiquement.";root.insertBefore(note,root.firstChild);}})();</script>';
     }
 
 }
