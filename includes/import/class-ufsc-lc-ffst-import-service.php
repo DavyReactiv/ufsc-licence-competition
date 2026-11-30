@@ -654,6 +654,36 @@ class UFSC_LC_FFST_Import_Service {
         return false;
     }
 
+    /** Read-only live master status for staged, applied numbers, bounded reads. */
+    public function get_batch_master_status_summary($id){
+        global $wpdb;
+        $batch=$this->get_batch($id);
+        $summary=array('validated'=>0,'pending'=>0,'review'=>0,'available'=>false);
+        if(!$batch || !function_exists('ufsc_get_licence_status_from_record'))return $summary;
+        $table=$wpdb->prefix.'ufsc_licences';
+        if(!$this->column_exists($table,'numero_licence_ffst'))return $summary;
+        $cursor=0;
+        do{
+            $rows=$wpdb->get_results($wpdb->prepare(
+                "SELECT r.id AS staging_id,r.ffst_number AS staging_number,l.* FROM {$this->rows_table()} r LEFT JOIN {$table} l ON l.id=r.match_licence_id WHERE r.batch_id=%d AND r.match_status=%s AND r.id>%d ORDER BY r.id ASC LIMIT 250",
+                absint($id),self::APPLIED,$cursor
+            ));
+            if(!is_array($rows)||!empty($wpdb->last_error))return array('validated'=>0,'pending'=>0,'review'=>0,'available'=>false);
+            foreach($rows as $row){
+                $cursor=absint($row->staging_id);
+                if(empty($row->id)||empty($row->staging_number)||0!==strcasecmp(trim((string)$row->staging_number),trim((string)($row->numero_licence_ffst??'')))||!$this->licence_matches_ffst_season($row,$batch->season_end_year)){
+                    $summary['review']++;continue;
+                }
+                $status=ufsc_get_licence_status_from_record($row);
+                if('valide'===$status)$summary['validated']++;
+                elseif(in_array($status,array('brouillon','en_attente'),true))$summary['pending']++;
+                else $summary['review']++;
+            }
+        }while(count($rows)===250);
+        $summary['available']=true;
+        return $summary;
+    }
+
 	public function get_batch_status_count($id,$status){
 		global $wpdb;
 		return (int)$wpdb->get_var($wpdb->prepare(
@@ -692,8 +722,8 @@ class UFSC_LC_FFST_Import_Service {
 	private function parse_file($path,$ext){if('csv'===$ext)return $this->parse_csv($path);if('xlsx'===$ext)return $this->parse_xlsx($path);if('pdf'===$ext)return $this->parse_pdf($path);return new WP_Error('ffst_parser_missing',__('Format non pris en charge.','ufsc-licence-competition'));}
 	private function parse_csv($path){
 		$h=fopen($path,'rb'); if(!$h)return new WP_Error('ffst_csv_open',__('CSV illisible.','ufsc-licence-competition'));
-		$first=fgets($h); if(false===$first){fclose($h);return array();} $del=substr_count($first,';')>=substr_count($first,',')?';':','; rewind($h);
-		$headers=fgetcsv($h,0,$del); $rows=array();
+		$first=fgets($h); if(false===$first){fclose($h);return array();} $del=substr_count($first,';')>=substr_count($first,',')?';':','; if(substr_count($first,"\t")>max(substr_count($first,';'),substr_count($first,',')))$del="\t"; rewind($h);
+		$headers=fgetcsv($h,0,$del); if(is_array($headers)&&isset($headers[0]))$headers[0]=preg_replace('/^\xEF\xBB\xBF/','',(string)$headers[0]); $rows=array();
 		while(($vals=fgetcsv($h,0,$del))!==false){if(!array_filter($vals,'strlen'))continue;$r=array();foreach((array)$headers as $i=>$head)$r[(string)$head]=isset($vals[$i])?$vals[$i]:'';$rows[]=$r;}fclose($h);return $rows;
 	}
 	private function parse_xlsx($path){
@@ -701,7 +731,7 @@ class UFSC_LC_FFST_Import_Service {
 		$z=new ZipArchive(); if(true!==$z->open($path))return new WP_Error('ffst_xlsx_open',__('XLSX illisible.','ufsc-licence-competition'));
 		$shared=array();$sx=$z->getFromName('xl/sharedStrings.xml');if($sx&&($x=simplexml_load_string($sx)))foreach($x->si as $si){$t=(string)$si->t;if(''===$t&&isset($si->r))foreach($si->r as $run)$t.=(string)$run->t;$shared[]=$t;}
 		$sheet=$z->getFromName('xl/worksheets/sheet1.xml');$z->close();if(!$sheet||!($x=simplexml_load_string($sheet)))return new WP_Error('ffst_xlsx_sheet',__('Premier onglet XLSX introuvable.','ufsc-licence-competition'));
-		$matrix=array();foreach($x->sheetData->row as $row){$line=array();foreach($row->c as $cell){preg_match('/^[A-Z]+/',(string)$cell['r'],$m);$col=$this->xlsx_col($m?$m[0]:'A');$v=isset($cell->v)?(string)$cell->v:'';if('s'===(string)$cell['t']&&isset($shared[(int)$v]))$v=$shared[(int)$v];$line[$col]=$v;}if($line){ksort($line);$matrix[]=$line;}}
+		$matrix=array();foreach($x->sheetData->row as $row){$line=array();foreach($row->c as $cell){preg_match('/^[A-Z]+/',(string)$cell['r'],$m);$col=$this->xlsx_col($m?$m[0]:'A');$v=isset($cell->v)?(string)$cell->v:'';if('s'===(string)$cell['t']&&isset($shared[(int)$v]))$v=$shared[(int)$v];if('inlineStr'===(string)$cell['t']){$v=(string)$cell->is->t;if(''===$v&&isset($cell->is->r))foreach($cell->is->r as $run)$v.=(string)$run->t;}$line[$col]=$v;}if($line){ksort($line);$matrix[]=$line;}}
 		if(count($matrix)<2)return array();$headers=array_shift($matrix);$rows=array();foreach($matrix as $line){$r=array();foreach($headers as $col=>$head)$r[(string)$head]=isset($line[$col])?$line[$col]:'';$rows[]=$r;}return $rows;
 	}
 	private function parse_pdf($path){
@@ -900,24 +930,24 @@ class UFSC_LC_FFST_Import_Service {
         // Official FFST XLSX supports a combined full name, Excel serial dates,
         // numeric-only licence numbers and long-form gender values.
         // No identity or gender is ever inferred from a number alone.
-        $last = strtoupper( $get( array( 'nom', 'nom licencie' ) ) );
-        $first = $get( array( 'prenom', 'prenom licencie' ) );
+        $last = strtoupper( $get( array( 'nom', 'nom licencie', 'nom de famille', 'last name', 'surname' ) ) );
+        $first = $get( array( 'prenom', 'prenom licencie', 'first name', 'given name' ) );
         if ( '' === $last && '' === $first ) {
             $identity = $this->split_official_full_name( $get( array( 'nom et prenom', 'nom prenom' ) ) );
             $last = $identity[0];
             $first = $identity[1];
         }
-        $sex_raw = $this->key( $get( array( 'sexe', 'genre' ) ) );
+        $sex_raw = $this->key( $get( array( 'sexe', 'genre', 'sex', 'gender' ) ) );
         $sex = in_array( $sex_raw, array( 'm', 'masculin', 'homme', 'male' ), true ) ? 'M'
             : ( in_array( $sex_raw, array( 'f', 'feminin', 'femme', 'female' ), true ) ? 'F' : '' );
-        $number = strtoupper( $get( array( 'n licence', 'n ffst', 'numero ffst', 'n licence ffst', 'licence ffst', 'licence' ) ) );
+        $number = strtoupper( $get( array( 'n licence', 'n ffst', 'numero ffst', 'n licence ffst', 'licence ffst', 'licence', 'numero licence', 'numero de licence', 'numero licence ffst', 'licence number', 'license number', 'ffst number' ) ) );
         if ( preg_match( '/^[0-9]+$/D', $number ) ) {
             // Keep leading zeroes; no prefix when gender is missing/unknown.
             $number = $sex ? $sex . $number : '';
         } elseif ( preg_match( '/^[MF][0-9]+$/D', $number ) ) {
             if ( $sex && $number[0] !== $sex ) { $number = ''; }
         }
-        $club_raw = $get( array( 'club', 'nom club', 'association' ) );
+        $club_raw = $get( array( 'club', 'nom club', 'association', 'nom du club', 'club name' ) );
         $club_code = $get( array( 'code club', 'mention source', 'code club source' ) );
         if ( preg_match( '/^([0-9]+)\s+-\s+(.+)$/u', $club_raw, $cm ) ) {
             if ( '' === $club_code ) { $club_code = $cm[1]; }
@@ -930,7 +960,7 @@ class UFSC_LC_FFST_Import_Service {
         }
         return array(
             'ffst_number' => $number, 'last_name' => $last, 'first_name' => $first,
-            'birthdate' => $this->date( $get( array( 'date de naissance', 'ne le', 'naissance' ) ) ),
+            'birthdate' => $this->date( $get( array( 'date de naissance', 'ne le', 'naissance', 'date naissance', 'birth date', 'date of birth' ) ) ),
             'sex' => $sex, 'club_name' => $club_raw,
             'address' => $a, 'postal_code' => $cp, 'city' => $city,
             'discipline' => $get( array( 'discipline', 'activite' ) ),
