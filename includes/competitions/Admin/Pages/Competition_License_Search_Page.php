@@ -44,15 +44,17 @@ final class Competition_License_Search_Page {
         $club=self::first($columns,array('club_name','club_nom','nom_club','association_name','structure_name'));
         $state=self::first($columns,array('statut','status'));
         $year=self::first($columns,array('saison','season','season_end_year','paid_season'));
-        $search=array_filter(array($last,$first,$num,$club));
+        $numbers=array_intersect(array('numero_licence_ffst','numero_licence_ufsc','numero_licence','num_licence','licence_numero'),$columns);
+        $search=array_unique(array_filter(array_merge(array($last,$first,$club),$numbers)));
         if(!$search){echo '<p>Colonnes de recherche introuvables.</p></div>';return;}
         $conditions=array();$values=array();$like='%'.$wpdb->esc_like($q).'%';
         foreach($search as $field){$conditions[]=$field.' LIKE %s';$values[]=$like;}
         $where=array('('.implode(' OR ',$conditions).')');
         if($state && $status!==''){$where[]=$state.' = %s';$values[]=$status;}
         if($year && $season!==''){$where[]=$year.' = %s';$values[]=$season;}
-        $fields=array_values(array_unique(array_intersect(array_filter(array('id',$last,$first,$num,$club,$state,$year)),$columns)));
-        $sql='SELECT '.implode(',',$fields).' FROM '.$table.' WHERE '.implode(' AND ',$where).' LIMIT 51';
+        $fields=array_values(array_unique(array_intersect(array_filter(array_merge(array('id',$last,$first,$club,$state,$year),$numbers)),$columns)));
+        if(in_array('deleted_at',$columns,true))$where[]='deleted_at IS NULL';
+        $sql='SELECT '.implode(',',$fields).' FROM '.$table.' WHERE '.implode(' AND ',$where).' ORDER BY id DESC LIMIT 51';
         $result=$wpdb->get_results($wpdb->prepare($sql,$values),ARRAY_A);
         echo '<h2>Résultats (50 maximum)</h2>';
         if(count((array)$result)>50) echo '<p>Affinez la recherche : plus de 50 résultats.</p>';
