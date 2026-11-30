@@ -1,6 +1,7 @@
 {
   "name": "ufsc-licence-competition-qa",
   "private": true,
+  "engines": { "node": ">=22.13.0" },
   "scripts": {
     "wp-env:start": "wp-env start",
     "wp-env:stop": "wp-env stop",
@@ -10,6 +11,6 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.55.0",
-    "@wordpress/env": "^10.0.0"
+    "@wordpress/env": "12.2.0"
   }
 }
