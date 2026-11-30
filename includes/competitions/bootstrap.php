@@ -165,6 +165,10 @@ function load_competitions_admin_dependencies(): void {
 		$base . '/Admin/Pages/Categories_Page.php',
 		$base . '/Admin/Pages/Entries_Page.php',
 		$base . '/Admin/Pages/Entries_Import_Page.php',
+		$base . '/Admin/Pages/Event_Plateau_Import_Page.php',
+		$base . '/Admin/Pages/Competition_License_Search_Page.php',
+		$base . '/Admin/Pages/Event_Tariffs_Page.php',
+		$base . '/Admin/Pages/Premium_Event_Import_Page.php',
 		$base . '/Admin/Pages/WeighIns_Page.php',
 		$base . '/Admin/Pages/Entries_Validation_Page.php',
 		$base . '/Admin/Pages/Bouts_Page.php',
@@ -351,6 +355,18 @@ add_action(
 		if ( class_exists( '\\UFSC\\Competitions\\Front\\Exports\\Engaged_Entries_Export_Controller' ) ) {
 			( new \UFSC\Competitions\Front\Exports\Engaged_Entries_Export_Controller() )->register();
 		}
+
+        // Register consolidated administrative imports after loading admin dependencies.
+        if ( is_admin() ) {
+            foreach ( array(
+                \UFSC\Competitions\Admin\Pages\Event_Plateau_Import_Page::class,
+                \UFSC\Competitions\Admin\Pages\Premium_Event_Import_Page::class,
+                \UFSC\Competitions\Admin\Pages\Event_Tariffs_Page::class,
+                \UFSC\Competitions\Admin\Pages\Competition_License_Search_Page::class,
+            ) as $page_class ) {
+                if ( class_exists( $page_class ) ) { $page_class::register(); }
+            }
+        }
 
 		// Register admin menu only if class exists.
 		if ( is_admin() && class_exists( '\\UFSC\\Competitions\\Admin\\Menu' ) ) {
