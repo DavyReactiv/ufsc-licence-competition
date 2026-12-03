@@ -108,9 +108,11 @@ class EntryDeduplication {
 			}
 		}
 
+		if ( ! empty( $wpdb->last_error ) ) { return array( 'ok' => false, 'message' => 'Duplicate audit query failed.' ); }
 		$index_exists = (bool) $wpdb->get_var(
 			$wpdb->prepare( "SHOW INDEX FROM {$table} WHERE Key_name = %s", self::UNIQUE_INDEX_NAME )
 		);
+		if ( ! empty( $wpdb->last_error ) ) { return array( 'ok' => false, 'message' => 'Index inspection failed.' ); }
 
 		return array(
 			'ok'                => true,
@@ -153,6 +155,11 @@ class EntryDeduplication {
 			return $report;
 		}
 
+		// Duplicate candidates require human review; never automatically remove athletes.
+		if ( ! $dry_run ) {
+			return array( 'ok' => false, 'reason' => 'manual_review_required', 'report' => $report );
+		}
+
 		$key         = $report['key'];
 		$has_deleted = ! empty( $key['deleted_at_column'] );
 		$table       = Db::entries_table();
@@ -176,33 +183,10 @@ class EntryDeduplication {
 				'licensee_key'   => (int) $group['licensee_key'],
 				'keep_id'        => $keeper_id,
 				'target_ids'     => $to_remove,
-				'strategy'       => $has_deleted ? 'soft_delete_newer' : 'hard_delete_newer',
+				'strategy'       => 'manual_review_only',
 			);
 
-			if ( $dry_run ) {
-				continue;
-			}
 
-			$placeholders = implode( ',', array_fill( 0, count( $to_remove ), '%d' ) );
-			if ( $has_deleted ) {
-				$sql = $wpdb->prepare(
-					"UPDATE {$table}
-					 SET deleted_at = %s,
-					     updated_at = %s,
-					     updated_by = %d,
-					     deleted_by = %d
-					 WHERE id IN ({$placeholders}) AND deleted_at IS NULL",
-					array_merge( array( current_time( 'mysql' ), current_time( 'mysql' ), get_current_user_id() ?: 0, get_current_user_id() ?: 0 ), $to_remove )
-				);
-				$result = $wpdb->query( $sql );
-			} else {
-				$sql = $wpdb->prepare(
-					"DELETE FROM {$table} WHERE id IN ({$placeholders})",
-					$to_remove
-				);
-				$result = $wpdb->query( $sql );
-			}
-			$affected += false === $result ? 0 : (int) $result;
 		}
 
 		if ( ! $dry_run ) {
@@ -236,6 +220,7 @@ class EntryDeduplication {
 		}
 
 		$duplicate_report = self::audit_duplicates();
+		if ( empty( $duplicate_report['ok'] ) ) { return array( 'ok' => false, 'reason' => 'audit_failed' ); }
 		update_option( 'ufsc_competitions_entries_dedup_last_audit', $duplicate_report, false );
 
 		if ( ! empty( $duplicate_report['duplicated_groups'] ) ) {
