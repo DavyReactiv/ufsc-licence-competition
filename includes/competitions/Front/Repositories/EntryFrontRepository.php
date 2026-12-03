@@ -305,9 +305,15 @@ class EntryFrontRepository {
 		}
 		$inserted = $wpdb->insert( $table, $data, $this->build_formats( $data ) );
 
+		$id = $inserted ? (int) $wpdb->insert_id : 0;
 		$this->maybe_log_db_error( __METHOD__ . ':insert' );
-
-		return $inserted ? (int) $wpdb->insert_id : 0;
+		if ( ! $id ) { return 0; }
+		$confirmed = $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$table} WHERE id=%d AND competition_id=%d", $id, (int) ($data['competition_id'] ?? 0) ) );
+		if ( ! empty( $wpdb->last_error ) || (int) $confirmed !== $id ) {
+			$this->maybe_log_db_error( __METHOD__ . ':persistence_check' );
+			return 0;
+		}
+		return $id;
 	}
 
 	public function update( int $entry_id, array $payload ): int {
