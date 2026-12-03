@@ -92,16 +92,19 @@ class Entries_Import_Page {
 						);
 						?>
 					</p>
-					<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" onsubmit="return confirm('<?php echo esc_js( __( 'Confirmer l’annulation du dernier import ? Cette action supprimera uniquement les lignes de ce lot.', 'ufsc-licence-competition' ) ); ?>');">
+					<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" onsubmit="return confirm('<?php echo esc_js( __( 'Confirmer l’annulation du dernier import ? Cette action est actuellement désactivée pour protéger les inscriptions.', 'ufsc-licence-competition' ) ); ?>');">
 						<?php wp_nonce_field( self::UNDO_ACTION ); ?>
 						<input type="hidden" name="action" value="<?php echo esc_attr( self::UNDO_ACTION ); ?>" />
 						<input type="hidden" name="competition_id" value="<?php echo esc_attr( $selected_competition_id ); ?>" />
-						<button type="submit" class="button button-secondary"><?php esc_html_e( 'Annuler le dernier import', 'ufsc-licence-competition' ); ?></button>
+						<button type="submit" class="button button-secondary" disabled><?php esc_html_e( 'Annuler le dernier import', 'ufsc-licence-competition' ); ?></button>
 					</form>
 				</div>
 			<?php endif; ?>
 
-			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" enctype="multipart/form-data" class="ufsc-competitions-form">
+			<?php if ( empty( $competitions ) ) : ?>
+<div class="notice notice-warning inline"><p>Aucune compétition accessible. Créez ou importez un événement avant d’inscrire des athlètes.</p><p><a class="button" href="<?php echo esc_url( admin_url( 'admin.php?page=ufsc-competitions' ) ); ?>">Voir les compétitions</a> <a class="button" href="<?php echo esc_url( admin_url( 'admin.php?page=ufsc-premium-event-import' ) ); ?>">Importer des événements</a></p></div>
+<?php endif; ?>
+<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" enctype="multipart/form-data" class="ufsc-competitions-form">
 				<?php wp_nonce_field( self::NONCE_ACTION ); ?>
 				<input type="hidden" name="action" value="<?php echo esc_attr( self::IMPORT_ACTION ); ?>" />
 				<div class="ufsc-admin-surface ufsc-admin-form-surface">
@@ -110,10 +113,10 @@ class Entries_Import_Page {
 						<th scope="row"><label for="ufsc_entries_import_competition_id"><?php esc_html_e( 'Compétition cible', 'ufsc-licence-competition' ); ?></label></th>
 						<td>
 							<select name="competition_id" id="ufsc_entries_import_competition_id" class="regular-text" required>
-								<option value="0"><?php esc_html_e( 'Sélectionner', 'ufsc-licence-competition' ); ?></option>
+								<option value=""><?php esc_html_e( 'Sélectionner', 'ufsc-licence-competition' ); ?></option>
 								<?php foreach ( $competitions as $competition ) : ?>
 									<option value="<?php echo esc_attr( (int) $competition->id ); ?>" <?php selected( $selected_competition_id, (int) $competition->id ); ?>>
-										<?php echo esc_html( sprintf( '%s (%s)', (string) $competition->name, (string) $competition->season ) ); ?>
+										<?php echo esc_html( sprintf( '%s — %s — %s — %s (%s)', (string) $competition->name, (string) ($competition->discipline ?? ''), (string) ($competition->event_start_datetime ?? ''), (string) ($competition->status ?? ''), (string) $competition->season ) ); ?>
 									</option>
 								<?php endforeach; ?>
 							</select>
@@ -129,7 +132,7 @@ class Entries_Import_Page {
 				</table>
 				</div>
 				<p class="submit">
-					<button type="submit" class="button button-primary"><?php esc_html_e( 'Importer', 'ufsc-licence-competition' ); ?></button>
+					<button type="submit" class="button button-primary" <?php disabled( empty( $competitions ) ); ?>><?php esc_html_e( 'Importer', 'ufsc-licence-competition' ); ?></button>
 					<a class="button" href="<?php echo esc_url( wp_nonce_url( add_query_arg( array( 'action' => self::TEMPLATE_ACTION ), admin_url( 'admin-post.php' ) ), self::NONCE_ACTION ) ); ?>"><?php esc_html_e( 'Télécharger le modèle CSV', 'ufsc-licence-competition' ); ?></a>
 				</p>
 			</form>
@@ -366,29 +369,11 @@ class Entries_Import_Page {
 			);
 		}
 
-		global $wpdb;
-		$entries_table = Db::entries_table();
-		$deleted       = $wpdb->query(
-			$wpdb->prepare(
-				"DELETE FROM {$entries_table} WHERE competition_id = %d AND import_batch_id = %s",
-				$competition_id,
-				$batch_id
-			)
-		);
-
+		// Disable destructive batch undo until a scoped, reversible workflow is available.
 		$this->redirect_with_report(
-			array(
-				'total'    => (int) $deleted,
-				'imported' => 0,
-				'skipped'  => 0,
-				'rows'     => array(
-					array(
-						'line'    => 0,
-						'status'  => 'imported',
-						'message' => sprintf( __( 'Dernier import annulé (%d lignes supprimées).', 'ufsc-licence-competition' ), (int) $deleted ),
-					),
-				),
-			),
+			array('total'=>0,'imported'=>0,'skipped'=>0,'rows'=>array(
+				array('line'=>0,'status'=>'error','message'=>'Annulation globale désactivée pour protéger les inscriptions. Utilisez la corbeille individuelle après contrôle.')
+			)),
 			$competition_id
 		);
 	}
@@ -446,6 +431,11 @@ class Entries_Import_Page {
 		}
 
 		$raw_headers = $headers;
+		$event_headers = array_map( static function($h) { return trim(preg_replace('/^\xEF\xBB\xBF/', '', (string)$h)); }, $headers );
+		if (in_array('event_start_datetime', $event_headers, true) && in_array('venue_name', $event_headers, true)) {
+			fclose($handle);
+			return new \WP_Error('wrong_csv_type', 'Ce fichier contient des événements. Utilisez Import événements premium.');
+		}
 		$headers = array_map(
 			function( $header ) {
 				$header = is_scalar( $header ) ? (string) $header : '';
