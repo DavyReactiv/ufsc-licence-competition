@@ -51,6 +51,8 @@ final class RegistrationSnapshotService {
         if (!is_array($related) || $wpdb->last_error || count($related)>self::MAX_ROWS) throw new \RuntimeException('External participants query failed.');
         // Refuse to publish a snapshot if entries changed during the two reads.
         if ($rows!==self::read_rows($id)) throw new \RuntimeException('Entries changed during capture; retry required.');
+        $related_check=$wpdb->get_results($wpdb->prepare("SELECT x.* FROM {$external} x INNER JOIN {$entries} e ON e.id=x.entry_id WHERE e.competition_id=%d ORDER BY x.id LIMIT %d",$id,self::MAX_ROWS+1), ARRAY_A);
+        if ($wpdb->last_error || $related!==$related_check) throw new \RuntimeException('External participants changed during capture; retry required.');
         $payload=array('version'=>1,'competition_id'=>$id,'captured_at'=>gmdate('c'),'entries'=>$rows,'external'=>$related);
         $json=wp_json_encode($payload);
         if (!is_string($json) || strlen($json)>self::MAX_BYTES) throw new \RuntimeException('Snapshot encoding or size limit.');
@@ -83,9 +85,30 @@ final class RegistrationSnapshotService {
         return $p;
     }
 
+    /** Scoped metadata only; never expose encrypted payloads to the browser. */
+    public static function dashboard(int $id): array {
+        self::authorize($id);
+        $result=array('configured'=>false,'next_run'=>wp_next_scheduled(self::HOOK),'slots'=>array());
+        try { self::key(); $result['configured']=true; } catch (\Throwable $e) { return $result; }
+        foreach (array('0','1','closure') as $slot) {
+            $record=get_option('ufsc_registration_snapshot_'.$id.'_'.$slot,null);
+            if (!is_array($record)) continue;
+            try {
+                $result['slots'][$slot]=self::inspect($id,$slot);
+            } catch (\Throwable $e) {
+                $result['slots'][$slot]=array('error'=>true);
+            }
+        }
+        return $result;
+    }
+
+    private static function authorize(int $id): void {
+        if ($id<=0 || !current_user_can('manage_options') || !\UFSC\Competitions\Capabilities::user_can_manage_entries() || !function_exists('ufsc_lc_current_user_can_access_competition') || !ufsc_lc_current_user_can_access_competition($id)) throw new \RuntimeException('Access denied.');
+    }
+
     /** Read-only difference. Actual restore intentionally disabled until dependency/conflict tests pass. */
     public static function inspect(int $id,string $slot): array {
-        if (!current_user_can('manage_options') || !\UFSC\Competitions\Capabilities::user_can_manage_entries() || !function_exists('ufsc_lc_current_user_can_access_competition') || !ufsc_lc_current_user_can_access_competition($id)) throw new \RuntimeException('Access denied.');
+        self::authorize($id);
         if (!in_array($slot,array('0','1','closure'),true)) throw new \RuntimeException('Invalid slot.');
         $record=get_option('ufsc_registration_snapshot_'.$id.'_'.$slot,null);
         if (!is_array($record)) throw new \RuntimeException('No snapshot available.');
