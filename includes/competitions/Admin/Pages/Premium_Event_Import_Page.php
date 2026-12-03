@@ -182,7 +182,7 @@ final class Premium_Event_Import_Page {
             rewind($f);
             $heads=fgetcsv($f,0,$sep);
             $heads=is_array($heads)?array_map('trim',$heads):array();
-            if(isset($heads[0])) $heads[0]=preg_replace('/^\\xEF\\xBB\\xBF/','',$heads[0]);
+            if(isset($heads[0])) $heads[0]=preg_replace('/^\xEF\xBB\xBF/','',$heads[0]);
             if($heads!==self::columns()){fclose($f);wp_die('Colonnes non conformes au modèle premium.', '', array('response'=>400));}
             $line=1;
             while (($values=fgetcsv($f,0,$sep))!==false) {
@@ -192,7 +192,7 @@ final class Premium_Event_Import_Page {
                 $row=array_combine($heads,array_map('sanitize_text_field',$values));
                 $row['status']=self::normalize_status($row['status']);
                 if (!$row['registration_deadline'] && !$row['registration_close_datetime'] && $row['event_start_datetime'] && self::is_datetime($row['event_start_datetime'])) {
-                    $date=new \\DateTimeImmutable(substr($row['event_start_datetime'],0,10),new \\DateTimeZone('UTC'));
+                    $date=new \DateTimeImmutable(substr($row['event_start_datetime'],0,10),new \DateTimeZone('UTC'));
                     $row['registration_deadline']=$date->modify('-5 days')->format('Y-m-d');
                     $row['registration_close_datetime']=$row['registration_deadline'].' 23:59:00';
                 }
