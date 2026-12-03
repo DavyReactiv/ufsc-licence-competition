@@ -83,6 +83,7 @@ function load_competitions_core_dependencies(): void {
 		$base . '/Services/GenerationSnapshotService.php',
 		$base . '/Services/GenerationReadinessDiagnostic.php',
 		$base . '/Services/CompetitionSafetyService.php',
+		$base . '/Services/RegistrationSnapshotService.php',
 		$base . '/Services/UfscReference/UfscAgeCategoryRules.php',
 		$base . '/Services/UfscReference/UfscWeightRules.php',
 		$base . '/Services/UfscReference/UfscTimingRules.php',
@@ -196,6 +197,9 @@ function load_competitions_admin_dependencies(): void {
 
 // Load core dependencies immediately so classes are available for early hooks.
 load_competitions_core_dependencies();
+if ( class_exists( '\\UFSC\\Competitions\\Services\\RegistrationSnapshotService' ) ) {
+	\UFSC\Competitions\Services\RegistrationSnapshotService::register();
+}
 
 add_action(
 	'init',
