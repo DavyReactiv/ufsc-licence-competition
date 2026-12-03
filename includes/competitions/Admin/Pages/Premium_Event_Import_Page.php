@@ -185,7 +185,10 @@ final class Premium_Event_Import_Page {
         if(isset($heads[0])) $heads[0]=preg_replace('/^\xEF\xBB\xBF/','',$heads[0]);
         if($heads!==self::columns()){ fclose($f); wp_die('Colonnes non conformes au modèle premium.', '', array('response'=>400)); }
         $values=fgetcsv($f,0,$sep);
-        $extra=fgetcsv($f,0,$sep);
+        $extra=false;
+        while (($next=fgetcsv($f,0,$sep))!==false) {
+            if (count(array_filter($next,static function($v){return trim((string)$v)!=='';}))>0) { $extra=$next; break; }
+        }
         fclose($f);
         if(!is_array($values)||count($values)!==count($heads) || ($extra!==false && count(array_filter($extra,static function($v){return trim((string)$v)!=='';}))>0)) {
             wp_die('Une et une seule ligne événement est attendue.', '', array('response'=>400));
@@ -211,14 +214,19 @@ final class Premium_Event_Import_Page {
         $table=Db::competitions_table();
         // Idempotence guard: never create a duplicate event with the same title, season and start date.
         $existing=$wpdb->get_var($wpdb->prepare(
-            "SELECT id FROM {$table} WHERE name=%s AND season=%s AND event_start_datetime=%s AND deleted_at IS NULL LIMIT 1",
-            $row['name'], $row['season'], $row['event_start_datetime']
+            "SELECT id FROM {$table} WHERE name=%s AND season=%s AND event_start_datetime=%s AND discipline=%s AND deleted_at IS NULL LIMIT 1",
+            $row['name'], $row['season'], $row['event_start_datetime'], $row['discipline']
         ));
         if ($existing) wp_die('Événement déjà présent (ID '.absint($existing).'). Import annulé pour éviter un doublon.', '', array('response'=>409));
         if(!empty($wpdb->last_error))wp_die('Contrôle des doublons indisponible.','',array('response'=>500));
         $repo=new \UFSC\Competitions\Repositories\CompetitionRepository();
         $id=$repo->save(array('name'=>$row['name'],'discipline'=>$row['discipline'],'type'=>$row['type'],'season'=>$row['season'],'event_start_datetime'=>$row['event_start_datetime'],'status'=>'draft'));
-        if(!$id)wp_die('Création native impossible.','',array('response'=>500));
+        if(!$id || is_wp_error($id) || !is_numeric($id) || (int)$id <= 0)wp_die('Création native impossible.','',array('response'=>500));
+        $id = (int)$id;
+        $persisted = $wpdb->get_var($wpdb->prepare("SELECT id FROM {$table} WHERE id=%d AND deleted_at IS NULL LIMIT 1", $id));
+        if (!empty($wpdb->last_error) || (int)$persisted !== $id) {
+            wp_die('Création non confirmée en base. Vérifiez la liste des compétitions avant toute nouvelle tentative.', '', array('response'=>500));
+        }
         $meta=array(
             'lieu_name'=>$row['venue_name'],
             'lieu_address'=>implode(', ',array_filter(array($row['venue_address1'],$row['venue_address2'],$row['venue_postcode'],$row['venue_city'],$row['venue_region']))),
@@ -230,7 +238,9 @@ final class Premium_Event_Import_Page {
         );
         $saved=\UFSC\Competitions\Services\CompetitionMeta::save($id,$meta);
         // Preserve the full original import for fields not supported by native metadata.
-        $source_saved=update_option('ufsc_competition_premium_meta_'.$id,$row,false);
+        $source_key='ufsc_competition_premium_meta_'.$id;
+        update_option($source_key,$row,false);
+        $source_saved = get_option($source_key, null) === $row;
         if(!$saved || !$source_saved){
             delete_transient($key);
             wp_die('Événement brouillon #'.absint($id).' créé, mais métadonnées incomplètes. Ouvrez la fiche native pour corriger ; ne réimportez pas.','',array('response'=>500));
