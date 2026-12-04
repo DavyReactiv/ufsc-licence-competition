@@ -303,9 +303,7 @@ class EntryFrontRepository {
 		if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) {
 			error_log( 'UFSC INSERT PAYLOAD: ' . print_r( $data, true ) );
 		}
-		$inserted = $wpdb->insert( $table, $data, $this->build_formats( $data ) );
-
-		$id = $inserted ? (int) $wpdb->insert_id : 0;
+		$id = \UFSC\Competitions\Services\EntryDeduplication::guarded_insert( $table, $data, $this->build_formats( $data ) );
 		$this->maybe_log_db_error( __METHOD__ . ':insert' );
 		if ( ! $id ) { return 0; }
 		$confirmed = $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$table} WHERE id=%d AND competition_id=%d", $id, (int) ($data['competition_id'] ?? 0) ) );
@@ -339,12 +337,17 @@ class EntryFrontRepository {
 		}
 
 		$table = Db::entries_table();
+		$status_field = $this->get_status_storage_field();
+		if ( ! $status_field ) return 0;
+		$where = array( 'id' => $entry_id, $status_field => $entry->{$status_field} ?? null );
+		$where_formats = array( '%d', '%s' );
+		if ( $this->has_column( 'deleted_at' ) ) { $where['deleted_at'] = null; $where_formats[] = '%s'; }
 		$updated = $wpdb->update(
 			$table,
 			$data,
-			array( 'id' => $entry_id ),
+			$where,
 			$this->build_formats( $data ),
-			array( '%d' )
+			$where_formats
 		);
 
 		$this->maybe_log_db_error( __METHOD__ . ':update' );
