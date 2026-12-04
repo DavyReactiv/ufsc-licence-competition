@@ -120,7 +120,81 @@ final class RegistrationSnapshotService {
             if (!isset($current[$entry['id']])) $missing[]=(int)$entry['id'];
             elseif ($entry!==$current[$entry['id']]) $changed++;
         }
-        return array('captured_at'=>$saved['captured_at'],'saved_count'=>count($saved['entries']),'current_count'=>count($current),'missing_ids'=>$missing,'changed_count'=>$changed);
+        return array('captured_at'=>$saved['captured_at'],'saved_count'=>count($saved['entries']),'current_count'=>count($current),'missing_ids'=>$missing,'changed_count'=>$changed,'snapshot_hash'=>hash('sha256',(string)$record['cipher']));
+    }
+
+    /**
+     * Restore one missing licensed entry, preserving its original ID.
+     * Deliberately opt-in; external participants and ambiguous identities require
+     * a separate dependency-aware recovery procedure.
+     */
+    public static function restore_missing(int $id,string $slot,int $entry_id,string $expected_hash): array {
+        self::authorize($id);
+        if (!defined('UFSC_ENABLE_REGISTRATION_RESTORE') || UFSC_ENABLE_REGISTRATION_RESTORE!==true) throw new \RuntimeException('Restore disabled pending staging validation.');
+        if ($entry_id<=0 || !in_array($slot,array('0','1','closure'),true)) throw new \RuntimeException('Invalid selection.');
+        global $wpdb;
+        $record=get_option('ufsc_registration_snapshot_'.$id.'_'.$slot,null);
+        if (!is_array($record) || !hash_equals(hash('sha256',(string)($record['cipher']??'')),$expected_hash)) throw new \RuntimeException('Snapshot changed; refresh preview.');
+        $saved=self::decode($record,$id);
+        $row=null;
+        foreach ($saved['entries'] as $candidate) {
+            if ((int)($candidate['id']??0)===$entry_id) { $row=$candidate; break; }
+        }
+        if (!$row || (int)($row['competition_id']??0)!==$id || !empty($row['deleted_at']) || in_array((string)($row['status']??''),array('cancelled','withdrawn','rejected'),true)) throw new \RuntimeException('Entry not eligible for automatic recovery.');
+        foreach ($saved['external']??array() as $external) {
+            if ((int)($external['entry_id']??0)===$entry_id) throw new \RuntimeException('External dependency requires manual recovery.');
+        }
+        $table=Db::entries_table();
+        $competitions=Db::competitions_table();
+        $logs=Db::logs_table();
+        // Only transactional tables and an existing database uniqueness guard.
+        foreach (array($table,$competitions,$logs) as $name) {
+            $engine=$wpdb->get_var($wpdb->prepare("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s",$name));
+            if ($wpdb->last_error || strtoupper((string)$engine)!=='INNODB') throw new \RuntimeException('Transactional storage required.');
+        }
+        $columns=Db::get_table_columns($table);
+        if (!is_array($columns) || array_diff(array_keys($row),$columns) || array_diff($columns,array_keys($row))) throw new \RuntimeException('Schema differs from backup.');
+        $identity=EntryDeduplication::get_business_key_definition();
+        $column=$identity['licensee_column']??'';
+        if (!in_array($column,array('licensee_id','licence_id'),true) || (int)($row[$column]??0)<=0) throw new \RuntimeException('Licensed identity required.');
+        $indexes=$wpdb->get_results("SHOW INDEX FROM {$table}",ARRAY_A);
+        if (!is_array($indexes)||$wpdb->last_error) throw new \RuntimeException('Index check failed.');
+        $unique=array();
+        foreach ($indexes as $index) {
+            if ((int)$index['Non_unique']===0) $unique[$index['Key_name']][(int)$index['Seq_in_index']]=$index['Column_name'];
+        }
+        $guard=false;
+        foreach ($unique as $parts) {
+            ksort($parts);
+            if (array_values($parts)===array('competition_id',$column)) $guard=true;
+        }
+        if (!$guard) throw new \RuntimeException('Unique registration index required.');
+        // Preserve the pre-recovery state in a separate encrypted option.
+        $before=self::read_rows($id);
+        $json=wp_json_encode(array('version'=>1,'competition_id'=>$id,'captured_at'=>gmdate('c'),'entries'=>$before,'external'=>array()));
+        if (!is_string($json)||strlen($json)>self::MAX_BYTES) throw new \RuntimeException('Pre-recovery backup too large.');
+        $nonce=random_bytes(SODIUM_CRYPTO_SECRETBOX_NONCEBYTES);
+        $pre=array('version'=>1,'captured_at'=>gmdate('c'),'count'=>count($before),'cipher'=>base64_encode($nonce.sodium_crypto_secretbox($json,$nonce,self::key())));
+        $pre_key='ufsc_registration_recovery_before_'.$id.'_'.wp_generate_uuid4();
+        if (!add_option($pre_key,$pre,'',false) || get_option($pre_key,null)!==$pre) throw new \RuntimeException('Pre-recovery backup failed.');
+        self::decode($pre,$id);
+        if ($wpdb->query('START TRANSACTION')===false) throw new \RuntimeException('Transaction unavailable.');
+        try {
+            $event=$wpdb->get_row($wpdb->prepare("SELECT id,status,deleted_at FROM {$competitions} WHERE id=%d FOR UPDATE",$id),ARRAY_A);
+            if ($wpdb->last_error || !$event || !empty($event['deleted_at']) || !in_array($event['status'],array('draft','open','closed'),true)) throw new \RuntimeException('Competition not eligible.');
+            $existing=$wpdb->get_var($wpdb->prepare("SELECT id FROM {$table} WHERE id=%d OR (competition_id=%d AND {$column}=%d) LIMIT 1 FOR UPDATE",$entry_id,$id,(int)$row[$column]));
+            if ($wpdb->last_error || $existing!==null) throw new \RuntimeException('Existing registration conflict; nothing overwritten.');
+            if ($wpdb->insert($table,$row)!==1) throw new \RuntimeException('Recovery insert failed.');
+            $check=$wpdb->get_row($wpdb->prepare("SELECT * FROM {$table} WHERE id=%d AND competition_id=%d",$entry_id,$id),ARRAY_A);
+            if ($wpdb->last_error || $check!==$row) throw new \RuntimeException('Recovery verification failed.');
+            $logged=$wpdb->insert($logs,array('action'=>'entry_recovered','object_type'=>'entry','object_id'=>$entry_id,'message'=>'Registration recovered from authenticated snapshot.','context'=>wp_json_encode(array('competition_id'=>$id,'slot'=>$slot,'before_backup'=>$pre_key)),'user_id'=>get_current_user_id(),'created_at'=>current_time('mysql')));
+            if ($logged!==1) throw new \RuntimeException('Recovery audit failed.');
+            if ($wpdb->query('COMMIT')===false) throw new \RuntimeException('Commit not confirmed; inspect before retry.');
+        } catch (\Throwable $e) {
+            $wpdb->query('ROLLBACK');
+            throw $e;
+        }
+        return array('entry_id'=>$entry_id,'reference'=>'UFSC-'.$id.'-'.$entry_id);
     }
 
     public static function run(): void {
