@@ -15,6 +15,27 @@ final class RegistrationSnapshotService {
     public static function register(): void {
         add_action(self::HOOK, array(__CLASS__, 'run'));
         add_action('admin_init', array(__CLASS__, 'schedule'));
+        add_action('admin_post_ufsc_restore_missing_entry', array(__CLASS__, 'handle_restore'));
+    }
+
+    public static function handle_restore(): void {
+        if (($_SERVER['REQUEST_METHOD']??'')!=='POST') wp_die('Méthode non autorisée.', '', array('response'=>405));
+        $id=absint($_POST['competition_id']??0);
+        $entry=absint($_POST['entry_id']??0);
+        $slot=sanitize_key(wp_unslash($_POST['slot']??''));
+        $hash=sanitize_text_field(wp_unslash($_POST['snapshot_hash']??''));
+        try { self::authorize($id); } catch (\Throwable $e) { wp_die('Accès refusé.', '', array('response'=>403)); }
+        check_admin_referer('ufsc_restore_missing_'.$id.'_'.$entry.'_'.$slot.'_'.$hash);
+        if (($_POST['confirm_restore']??'')!=='1') wp_die('Confirmation obligatoire.', '', array('response'=>400));
+        try {
+            $result=self::restore_missing($id,$slot,$entry,$hash);
+            $notice=array('ok'=>true,'message'=>'Inscription restaurée : '.$result['reference']);
+        } catch (\Throwable $e) {
+            $notice=array('ok'=>false,'message'=>'Restauration non confirmée. Vérifiez le contrôle d’intégrité et les journaux avant toute nouvelle tentative.');
+        }
+        set_transient('ufsc_restore_notice_'.get_current_user_id().'_'.$id,$notice,120);
+        wp_safe_redirect(add_query_arg(array('page'=>'ufsc-competitions-quality','competition_id'=>$id),admin_url('admin.php')));
+        exit;
     }
 
     public static function schedule(): void {
