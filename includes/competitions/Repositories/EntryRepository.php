@@ -223,8 +223,8 @@ class EntryRepository {
 		$prepared['created_by'] = get_current_user_id() ?: null;
 		$prepared['updated_by'] = get_current_user_id() ?: null;
 
-		$inserted = $wpdb->insert( Db::entries_table(), $prepared, $this->build_formats( $prepared ) );
-		$id = (int) $wpdb->insert_id;
+		$id = \UFSC\Competitions\Services\EntryDeduplication::guarded_insert( Db::entries_table(), $prepared, $this->build_formats( $prepared ) );
+		$inserted = $id > 0;
 
 		if ( false === $inserted ) {
 			$this->logger->log( 'error', 'entry', 0, 'Entry insert failed.', array( 'error' => $wpdb->last_error ) );
