@@ -83,6 +83,7 @@ class Quality_Page {
 
 			<?php $this->render_data_protection_section( $competition_id ); ?>
 			<?php $this->render_counter_diagnostic_section( $competition_id ); ?>
+			<?php $this->render_snapshot_section( $competition_id ); ?>
 
 			<?php if ( 0 === $issues_count ) : ?>
 				<div class="ufsc-empty-state">
@@ -101,6 +102,67 @@ class Quality_Page {
 			<?php endif; ?>
 		</div>
 		<?php
+	}
+
+	private function render_snapshot_section( int $competition_id ): void {
+		if ( $competition_id <= 0 || ! current_user_can( 'manage_options' ) || ! Capabilities::user_can_manage_entries() || ! class_exists( '\UFSC\Competitions\Services\RegistrationSnapshotService' ) ) {
+			return;
+		}
+		try {
+			$data = \UFSC\Competitions\Services\RegistrationSnapshotService::dashboard( $competition_id );
+		} catch ( \Throwable $e ) {
+			return;
+		}
+		echo '<section class="ufsc-admin-surface"><h2>Sauvegardes des inscriptions</h2>';
+		$restore_enabled = defined( 'UFSC_ENABLE_REGISTRATION_RESTORE' ) && UFSC_ENABLE_REGISTRATION_RESTORE === true;
+		echo '<p>Copies locales chiffrées : deux créneaux horaires tournants et une référence après forclusion.</p>';
+		echo '<p><strong>Restauration : </strong>' . esc_html( $restore_enabled ? 'Activée pour les dossiers éligibles, après vérification individuelle.' : 'Désactivée en attente de la recette sur une base de test.' ) . '</p>';
+		$notice_key = 'ufsc_restore_notice_' . get_current_user_id() . '_' . $competition_id;
+		$notice = get_transient( $notice_key );
+		if ( is_array( $notice ) ) {
+			delete_transient( $notice_key );
+			echo '<div class="notice notice-' . ( ! empty( $notice['ok'] ) ? 'success' : 'error' ) . ' inline"><p>' . esc_html( (string) ( $notice['message'] ?? '' ) ) . '</p></div>';
+		}
+		if ( empty( $data['configured'] ) ) {
+			echo '<div class="notice notice-error inline"><p>Sauvegardes indisponibles : vérifier la clé dédiée et l’extension Sodium.</p></div></section>';
+			return;
+		}
+		$next = ! empty( $data['next_run'] ) ? wp_date( 'd/m/Y H:i', (int) $data['next_run'] ) : 'Non planifiée';
+		echo '<p>Prochaine exécution prévue : ' . esc_html( $next ) . '</p>';
+		if ( empty( $data['slots'] ) ) {
+			echo '<div class="notice notice-warning inline"><p>Aucune sauvegarde disponible pour cette compétition.</p></div>';
+		}
+		echo '<table class="widefat striped"><thead><tr><th>Copie</th><th>Date UTC</th><th>Inscrits sauvegardés</th><th>Actuels</th><th>Manquants</th><th>Modifiés</th></tr></thead><tbody>';
+		foreach ( $data['slots'] as $slot => $info ) {
+			$label = 'closure' === $slot ? 'Forclusion' : 'Horaire ' . $slot;
+			echo '<tr><th>' . esc_html( $label ) . '</th>';
+			if ( ! empty( $info['error'] ) ) {
+				echo '<td colspan="5">Contrôle impossible : sauvegarde ou base à vérifier.</td></tr>';
+				continue;
+			}
+			echo '<td>' . esc_html( $info['captured_at'] ) . '</td><td>' . esc_html( (string) $info['saved_count'] ) . '</td><td>' . esc_html( (string) $info['current_count'] ) . '</td><td>' . esc_html( (string) count( $info['missing_ids'] ) ) . '</td><td>' . esc_html( (string) $info['changed_count'] ) . '</td></tr>';
+			if ( ! empty( $info['missing_ids'] ) ) {
+				echo '<tr><td colspan="6"><strong>Références manquantes à vérifier :</strong> ' . esc_html( implode( ', ', array_map( 'strval', $info['missing_ids'] ) ) ) . '</td></tr>';
+				if ( $restore_enabled && ! empty( $info['snapshot_hash'] ) ) {
+					echo '<tr><td colspan="6"><p>Vérifiez l’identité, la licence, le club et la catégorie du dossier avant récupération. Les participants externes et les conflits restent bloqués.</p>';
+					foreach ( array_slice( $info['missing_ids'], 0, 100 ) as $entry_id ) {
+						$entry_id = absint( $entry_id );
+						$hash = (string) $info['snapshot_hash'];
+						echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="margin:8px 0">';
+						echo '<input type="hidden" name="action" value="ufsc_restore_missing_entry">';
+						echo '<input type="hidden" name="competition_id" value="' . esc_attr( (string) $competition_id ) . '">';
+						echo '<input type="hidden" name="entry_id" value="' . esc_attr( (string) $entry_id ) . '">';
+						echo '<input type="hidden" name="slot" value="' . esc_attr( (string) $slot ) . '">';
+						echo '<input type="hidden" name="snapshot_hash" value="' . esc_attr( $hash ) . '">';
+						wp_nonce_field( 'ufsc_restore_missing_' . $competition_id . '_' . $entry_id . '_' . $slot . '_' . $hash );
+						echo '<label><input type="checkbox" name="confirm_restore" value="1" required> Je confirme avoir vérifié le dossier #' . esc_html( (string) $entry_id ) . '.</label> ';
+						echo '<button type="submit" class="button">Restaurer cette inscription</button></form>';
+					}
+					echo '</td></tr>';
+				}
+			}
+		}
+		echo '</tbody></table><p>Un écart ne signifie pas nécessairement une perte : vérifier les opérations administratives et les changements légitimes.</p></section>';
 	}
 
 	private function render_data_protection_section( int $competition_id ): void {

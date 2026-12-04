@@ -11,6 +11,36 @@ if ( ! defined( 'ABSPATH' ) ) {
 class EntryDeduplication {
 	const UNIQUE_INDEX_NAME = 'uniq_competition_licensee';
 
+	/** Serialize licensed inserts across both repositories, including legacy schemas without a unique index. */
+	public static function guarded_insert( string $table, array $data, array $formats ): int {
+		global $wpdb;
+		$cid = (int) ( $data['competition_id'] ?? 0 );
+		$license = (int) ( $data['licensee_id'] ?? $data['licence_id'] ?? 0 );
+		if ( $cid <= 0 ) return 0;
+		if ( $license <= 0 ) {
+			// External identities have no reliable shared licence key.
+			return $wpdb->insert( $table, $data, $formats ) === 1 ? (int) $wpdb->insert_id : 0;
+		}
+		$column = self::get_licensee_column();
+		if ( ! in_array( $column, array( 'licensee_id', 'licence_id' ), true ) ) return 0;
+		$lock = 'ufsc:' . substr( hash( 'sha256', DB_NAME . ':' . $table . ':' . $cid . ':' . $license ), 0, 55 );
+		if ( (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 5)', $lock ) ) !== '1' ) return 0;
+		try {
+			$where = "{$column}=%d";
+			if ( Db::has_table_column( $table, 'licence_id' ) && 'licensee_id' === $column ) {
+				$where = "({$column}=%d OR (COALESCE({$column},0)=0 AND licence_id=%d))";
+			}
+			$args = array( $cid, $license );
+			if ( strpos( $where, ' OR ' ) !== false ) $args[] = $license;
+			$active = Db::has_table_column( $table, 'deleted_at' ) ? ' AND deleted_at IS NULL' : '';
+			$existing = $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$table} WHERE competition_id=%d AND {$where}{$active} LIMIT 1", $args ) );
+			if ( $wpdb->last_error || $existing !== null ) return 0;
+			return $wpdb->insert( $table, $data, $formats ) === 1 ? (int) $wpdb->insert_id : 0;
+		} finally {
+			$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) );
+		}
+	}
+
 	public static function register_cli_commands(): void {
 		if ( ! defined( 'WP_CLI' ) || ! WP_CLI || ! class_exists( '\\WP_CLI' ) ) {
 			return;
@@ -108,9 +138,11 @@ class EntryDeduplication {
 			}
 		}
 
+		if ( ! empty( $wpdb->last_error ) ) { return array( 'ok' => false, 'message' => 'Duplicate audit query failed.' ); }
 		$index_exists = (bool) $wpdb->get_var(
 			$wpdb->prepare( "SHOW INDEX FROM {$table} WHERE Key_name = %s", self::UNIQUE_INDEX_NAME )
 		);
+		if ( ! empty( $wpdb->last_error ) ) { return array( 'ok' => false, 'message' => 'Index inspection failed.' ); }
 
 		return array(
 			'ok'                => true,
@@ -153,6 +185,11 @@ class EntryDeduplication {
 			return $report;
 		}
 
+		// Duplicate candidates require human review; never automatically remove athletes.
+		if ( ! $dry_run ) {
+			return array( 'ok' => false, 'reason' => 'manual_review_required', 'report' => $report );
+		}
+
 		$key         = $report['key'];
 		$has_deleted = ! empty( $key['deleted_at_column'] );
 		$table       = Db::entries_table();
@@ -176,33 +213,10 @@ class EntryDeduplication {
 				'licensee_key'   => (int) $group['licensee_key'],
 				'keep_id'        => $keeper_id,
 				'target_ids'     => $to_remove,
-				'strategy'       => $has_deleted ? 'soft_delete_newer' : 'hard_delete_newer',
+				'strategy'       => 'manual_review_only',
 			);
 
-			if ( $dry_run ) {
-				continue;
-			}
 
-			$placeholders = implode( ',', array_fill( 0, count( $to_remove ), '%d' ) );
-			if ( $has_deleted ) {
-				$sql = $wpdb->prepare(
-					"UPDATE {$table}
-					 SET deleted_at = %s,
-					     updated_at = %s,
-					     updated_by = %d,
-					     deleted_by = %d
-					 WHERE id IN ({$placeholders}) AND deleted_at IS NULL",
-					array_merge( array( current_time( 'mysql' ), current_time( 'mysql' ), get_current_user_id() ?: 0, get_current_user_id() ?: 0 ), $to_remove )
-				);
-				$result = $wpdb->query( $sql );
-			} else {
-				$sql = $wpdb->prepare(
-					"DELETE FROM {$table} WHERE id IN ({$placeholders})",
-					$to_remove
-				);
-				$result = $wpdb->query( $sql );
-			}
-			$affected += false === $result ? 0 : (int) $result;
 		}
 
 		if ( ! $dry_run ) {
@@ -236,6 +250,7 @@ class EntryDeduplication {
 		}
 
 		$duplicate_report = self::audit_duplicates();
+		if ( empty( $duplicate_report['ok'] ) ) { return array( 'ok' => false, 'reason' => 'audit_failed' ); }
 		update_option( 'ufsc_competitions_entries_dedup_last_audit', $duplicate_report, false );
 
 		if ( ! empty( $duplicate_report['duplicated_groups'] ) ) {

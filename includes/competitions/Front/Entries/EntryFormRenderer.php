@@ -473,7 +473,7 @@ class EntryFormRenderer {
 									$can_withdraw = $can_withdraw && in_array( $status, array( 'draft', 'submitted', 'pending', 'rejected' ), true );
 									?>
 									<tr>
-										<td><?php echo esc_html( self::format_display_value( $name ) ); ?></td>
+										<td><?php echo esc_html( self::format_display_value( $name ) ); ?><br><small><?php echo esc_html( 'UFSC-' . (int) $competition->id . '-' . $entry_id ); ?></small></td>
 										<?php if ( $show_license_column ) : ?>
 											<td><?php echo esc_html( self::format_display_value( $license_number ) ); ?></td>
 										<?php endif; ?>
@@ -505,6 +505,10 @@ class EntryFormRenderer {
 										</td>
 										<td><?php echo esc_html( self::format_display_value( $updated_at ) ); ?></td>
 										<td>
+											<?php if ( $club_id && (int) ( $entry->club_id ?? 0 ) === $club_id && in_array( $status, array( 'submitted', 'pending', 'approved' ), true ) ) : ?>
+												<?php $receipt_url = wp_nonce_url( add_query_arg( array( 'action' => 'ufsc_entry_receipt', 'competition_id' => (int) $competition->id, 'entry_id' => $entry_id ), admin_url( 'admin-post.php' ) ), 'ufsc_entry_receipt_' . (int) $competition->id . '_' . $entry_id ); ?>
+												<a class="button" href="<?php echo esc_url( $receipt_url ); ?>"><?php esc_html_e( 'Télécharger le justificatif', 'ufsc-licence-competition' ); ?></a>
+											<?php endif; ?>
 											<?php if ( 'approved' === $status || 'validated' === $status || 'valid' === $status || 'valide' === $status ) : ?>
 												<span class="ufsc-entry-action-disabled ufsc-entry-action-disabled--locked">
 													<?php echo esc_html__( 'Inscription validée — pour toute modification, contactez l’administration UFSC.', 'ufsc-licence-competition' ); ?>

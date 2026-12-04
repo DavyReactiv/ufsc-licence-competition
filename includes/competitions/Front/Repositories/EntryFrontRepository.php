@@ -303,11 +303,15 @@ class EntryFrontRepository {
 		if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) {
 			error_log( 'UFSC INSERT PAYLOAD: ' . print_r( $data, true ) );
 		}
-		$inserted = $wpdb->insert( $table, $data, $this->build_formats( $data ) );
-
+		$id = \UFSC\Competitions\Services\EntryDeduplication::guarded_insert( $table, $data, $this->build_formats( $data ) );
 		$this->maybe_log_db_error( __METHOD__ . ':insert' );
-
-		return $inserted ? (int) $wpdb->insert_id : 0;
+		if ( ! $id ) { return 0; }
+		$confirmed = $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$table} WHERE id=%d AND competition_id=%d", $id, (int) ($data['competition_id'] ?? 0) ) );
+		if ( ! empty( $wpdb->last_error ) || (int) $confirmed !== $id ) {
+			$this->maybe_log_db_error( __METHOD__ . ':persistence_check' );
+			return 0;
+		}
+		return $id;
 	}
 
 	public function update( int $entry_id, array $payload ): int {
@@ -333,12 +337,17 @@ class EntryFrontRepository {
 		}
 
 		$table = Db::entries_table();
+		$status_field = $this->get_status_storage_field();
+		if ( ! $status_field ) return 0;
+		$where = array( 'id' => $entry_id, $status_field => $entry->{$status_field} ?? null );
+		$where_formats = array( '%d', '%s' );
+		if ( $this->has_column( 'deleted_at' ) ) { $where['deleted_at'] = null; $where_formats[] = '%s'; }
 		$updated = $wpdb->update(
 			$table,
 			$data,
-			array( 'id' => $entry_id ),
+			$where,
 			$this->build_formats( $data ),
-			array( '%d' )
+			$where_formats
 		);
 
 		$this->maybe_log_db_error( __METHOD__ . ':update' );
@@ -1255,12 +1264,19 @@ class EntryFrontRepository {
 		}
 
 		$table = Db::entries_table();
+		// Compare-and-set: a concurrent status transition cannot silently overwrite this one.
+		$where = array( 'id' => $entry_id, $status_field => $entry->{$status_field} ?? null );
+		$formats = array( '%d', '%s' );
+		if ( $this->has_column( 'deleted_at' ) ) {
+			$where['deleted_at'] = null;
+			$formats[] = '%s';
+		}
 		$updated = $wpdb->update(
 			$table,
 			$data,
-			array( 'id' => $entry_id ),
+			$where,
 			$this->build_formats( $data ),
-			array( '%d' )
+			$formats
 		);
 
 		$this->maybe_log_db_error( __METHOD__ . ':update_status' );
@@ -1270,6 +1286,9 @@ class EntryFrontRepository {
 		}
 
 		$refreshed = $this->get( $entry_id );
+		if ( 1 !== $updated || ! $refreshed || $this->get_entry_status( $refreshed ) !== $status ) {
+			return $this->build_result( false, __( 'Modification concurrente ou statut non confirmé. Actualisez le dossier.', 'ufsc-licence-competition' ), $refreshed );
+		}
 
 		return $this->build_result( true, __( 'Statut mis à jour.', 'ufsc-licence-competition' ), $refreshed );
 	}

@@ -223,15 +223,21 @@ class EntryRepository {
 		$prepared['created_by'] = get_current_user_id() ?: null;
 		$prepared['updated_by'] = get_current_user_id() ?: null;
 
-		$inserted = $wpdb->insert( Db::entries_table(), $prepared, $this->build_formats( $prepared ) );
-		$id = (int) $wpdb->insert_id;
+		$id = \UFSC\Competitions\Services\EntryDeduplication::guarded_insert( Db::entries_table(), $prepared, $this->build_formats( $prepared ) );
+		$inserted = $id > 0;
 
 		if ( false === $inserted ) {
 			$this->logger->log( 'error', 'entry', 0, 'Entry insert failed.', array( 'error' => $wpdb->last_error ) );
 			return 0;
 		}
 
-		$this->logger->log( 'create', 'entry', $id, 'Entry created.', array( 'data' => $prepared ) );
+		$table = Db::entries_table();
+		$confirmed = $id ? $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$table} WHERE id=%d AND competition_id=%d", $id, (int) ($prepared['competition_id'] ?? 0) ) ) : 0;
+		if ( ! $id || ! empty( $wpdb->last_error ) || (int) $confirmed !== $id ) {
+			$this->logger->log( 'error', 'entry', $id, 'Entry persistence not confirmed.', array() );
+			return 0;
+		}
+		$this->logger->log( 'create', 'entry', $id, 'Entry created.', array( 'competition_id' => (int) ($prepared['competition_id'] ?? 0) ) );
 
 		return $id;
 	}
@@ -254,6 +260,7 @@ class EntryRepository {
 
 		if ( false === $updated ) {
 			$this->logger->log( 'error', 'entry', $id, 'Entry update failed.', array( 'error' => $wpdb->last_error ) );
+			return false;
 		}
 
 		$this->logger->log( 'update', 'entry', $id, 'Entry updated.', array( 'data' => $prepared ) );

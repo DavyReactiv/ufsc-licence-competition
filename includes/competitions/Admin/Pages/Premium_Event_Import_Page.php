@@ -6,7 +6,7 @@ use UFSC\Competitions\Db;
 if ( ! defined( 'ABSPATH' ) ) { exit; }
 
 /**
- * Premium CSV event import (one event per file).
+ * Premium CSV event import (multiple events and files).
  * Exclusive event flow; never writes to fights or entries.
  */
 final class Premium_Event_Import_Page {
@@ -73,50 +73,47 @@ final class Premium_Event_Import_Page {
         $draft = get_transient( 'ufsc_premium_event_draft_' . $user );
         $notice = get_transient( 'ufsc_premium_event_notice_' . $user );
         delete_transient( 'ufsc_premium_event_notice_' . $user );
-        if (is_array($draft) && isset($draft['row']) && is_array($draft['row'])) {
-            $draft['row']['status'] = self::normalize_status((string)($draft['row']['status'] ?? 'draft'));
-            $draft['errors'] = self::validate($draft['row']);
-        } else { $draft = null; }
+        $rows = is_array($draft) ? ($draft['rows'] ?? (isset($draft['row']) ? array($draft['row']) : array())) : array();
+        $draft = $rows ? $draft : null;
         echo '<div class="wrap"><h1>Import événements premium</h1>';
         echo '<p>Créez un événement à partir d’un CSV, puis complétez sa fiche avant publication. Aucun combat ni inscription n’est importé ici.</p>';
         echo '<p><strong>1. Choisir le CSV &nbsp; → &nbsp; 2. Contrôler &nbsp; → &nbsp; 3. Créer le brouillon &nbsp; → &nbsp; 4. Configurer et ouvrir les inscriptions</strong></p>';
-        if (is_array($notice) && !empty($notice['id'])) {
-            $id = absint($notice['id']);
-            echo '<div class="notice notice-success inline"><p><strong>Événement créé en brouillon (#' . esc_html((string)$id) . ').</strong> Vérifiez la fiche, le périmètre des inscriptions, les catégories et les tarifs avant ouverture.</p><p><a class="button button-primary" href="' . esc_url(add_query_arg(array('page'=>'ufsc-competitions','ufsc_action'=>'edit','id'=>$id),admin_url('admin.php'))) . '">Ouvrir et configurer l’événement</a> <a class="button" href="' . esc_url(admin_url('admin.php?page=ufsc-competitions')) . '">Voir les compétitions</a></p></div>';
+        if (is_array($notice) && isset($notice['results'])) {
+            echo '<h2>Rapport de création</h2><ul>';
+            foreach ($notice['results'] as $result) {
+                echo '<li>' . esc_html($result['message']);
+                if (!empty($result['id']) && (!function_exists('ufsc_lc_current_user_can_access_competition') || ufsc_lc_current_user_can_access_competition($result['id']))) {
+                    echo ' <a href="' . esc_url(add_query_arg(array('page'=>'ufsc-competitions','ufsc_action'=>'edit','id'=>$result['id']),admin_url('admin.php'))) . '">Ouvrir la fiche</a>';
+                }
+                echo '</li>';
+            }
+            echo '</ul>';
         } elseif (is_string($notice) && $notice !== '') { echo '<div class="notice notice-info inline"><p>' . esc_html($notice) . '</p></div>'; }
-        echo '<div class="card" style="max-width:900px"><h2>1. Sélectionner le fichier CSV</h2><p>Une fiche par fichier, 2 Mo maximum. Les statuts brouillon, ouvert et fermé sont acceptés ; chaque import crée toujours un brouillon.</p>';
+        echo '<div class="card" style="max-width:900px"><h2>1. Sélectionner le fichier CSV</h2><p>Plusieurs événements par fichier, 2 Mo par fichier, 10 fichiers et 100 événements maximum par lot. Les statuts brouillon, ouvert et fermé sont acceptés ; chaque import crée toujours un brouillon.</p>';
         echo '<p><a class="button" href="' . esc_url(self::endpoint('ufsc_premium_event_template')) . '">Télécharger le modèle CSV</a></p>';
         echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '" enctype="multipart/form-data">';
         echo '<input type="hidden" name="action" value="ufsc_premium_event_preview">';
         wp_nonce_field('ufsc_premium_event_preview');
-        echo '<p><label for="ufsc-event-csv">Fichier événement</label><br><input id="ufsc-event-csv" type="file" name="event_csv" accept=".csv,text/csv" required></p>';
+        echo '<p><label for="ufsc-event-csv">Fichier événement</label><br><input id="ufsc-event-csv" type="file" name="event_csv[]" multiple accept=".csv,text/csv" required></p>';
         submit_button('Prévisualiser et contrôler');
         echo '</form></div>';
         if ($draft) {
-            echo '<h2>2. Contrôler la fiche événement</h2>';
-            if (empty($draft['errors'])) {
-                echo '<div class="notice notice-success inline"><p><strong>Fichier conforme.</strong> Aucun événement n’a encore été créé. Vérifiez les informations ci-dessous puis confirmez la création.</p></div>';
-            } else {
-                echo '<div class="notice notice-error inline" role="alert"><p><strong>Import bloqué : ' . count($draft['errors']) . ' erreur(s).</strong> Aucun événement n’a été créé. Corrigez le CSV, sélectionnez-le à nouveau puis relancez le contrôle.</p><ul style="list-style:disc;padding-left:22px">';
-                foreach($draft['errors'] as $error) { echo '<li>' . esc_html($error) . '</li>'; }
-                echo '</ul></div>';
+            echo '<h2>2. Contrôler les événements (' . count($rows) . ')</h2><p>Aucun événement créé à cette étape. Les dates de forclusion absentes sont proposées à J-5, 23h59, en heure locale de la manifestation.</p>';
+            echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '"><input type="hidden" name="action" value="ufsc_premium_event_create">';
+            wp_nonce_field('ufsc_premium_event_create');
+            echo '<input type="hidden" name="batch_token" value="' . esc_attr($draft['token'] ?? '') . '">';
+            $valid = 0;
+            foreach ($rows as $index => $row) {
+                $errors = self::validate($row);
+                echo '<details open><summary>' . esc_html($row['name'] . ' — ' . $row['discipline']) . '</summary>';
+                if ($errors) { echo '<p>' . esc_html(implode(' / ', $errors)) . '</p>'; }
+                else { $valid++; echo '<label><input type="checkbox" name="selected[]" value="' . (int)$index . '" checked> Créer cet événement en brouillon</label>'; }
+                echo '<table class="widefat striped"><tbody>';
+                foreach ($row as $k=>$v) { echo '<tr><th>' . esc_html(self::labels()[$k] ?? $k) . '</th><td>' . esc_html($v) . '</td></tr>'; }
+                echo '</tbody></table></details>';
             }
-            $labels = self::labels();
-            $statuses = array('draft'=>'Brouillon','open'=>'Ouvert','closed'=>'Fermé');
-            echo '<table class="widefat striped" style="max-width:1000px"><tbody>';
-            foreach ($draft['row'] as $k=>$v) {
-                if ($k === 'status') { $v = $statuses[$v] ?? $v; }
-                echo '<tr><th scope="row" style="width:35%">' . esc_html($labels[$k] ?? $k) . '</th><td style="overflow-wrap:anywhere">' . esc_html($v !== '' ? $v : '—') . '</td></tr>';
-            }
-            echo '</tbody></table><h2>3. Créer le brouillon</h2>';
-            if (empty($draft['errors'])) {
-                echo '<p>La compétition ne sera pas publiée automatiquement. Vous pourrez ensuite compléter et ouvrir sa fiche.</p>';
-                echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
-                echo '<input type="hidden" name="action" value="ufsc_premium_event_create">';
-                wp_nonce_field('ufsc_premium_event_create');
-                submit_button('Créer l’événement en brouillon');
-                echo '</form>';
-            } else { echo '<p><button class="button button-primary" disabled>Créer l’événement en brouillon</button> Corrigez d’abord les erreurs indiquées à l’étape 2.</p>'; }
+            if ($valid) submit_button('Créer les événements sélectionnés en brouillon');
+            echo '</form>';
         }
         echo '<hr><h2>Export d’une fiche existante</h2><form method="get" action="' . esc_url(admin_url('admin-post.php')) . '">';
         echo '<input type="hidden" name="action" value="ufsc_premium_event_export">';
@@ -169,32 +166,43 @@ final class Premium_Event_Import_Page {
     }
     public static function preview(): void {
         self::auth(); check_admin_referer('ufsc_premium_event_preview');
-        $file=$_FILES['event_csv']??array();
-        if((int)($file['error']??1)!==UPLOAD_ERR_OK || (int)($file['size']??0)>self::MAX_BYTES ||
-           (int)($file['size']??0)<1 || !is_uploaded_file($file['tmp_name']??'') ||
-           strtolower(pathinfo($file['name']??'',PATHINFO_EXTENSION))!=='csv') {
-            wp_die('Fichier CSV invalide.', '', array('response'=>400));
+        $upload = $_FILES['event_csv'] ?? array();
+        $names = (array)($upload['name'] ?? array());
+        if (!$names || count($names)>10) wp_die('Sélectionnez 1 à 10 fichiers CSV.', '', array('response'=>400));
+        $rows = array();
+        foreach ($names as $i=>$name) {
+            $tmp = ((array)($upload['tmp_name'] ?? array()))[$i] ?? '';
+            $size = ((array)($upload['size'] ?? array()))[$i] ?? 0;
+            $error = ((array)($upload['error'] ?? array()))[$i] ?? 1;
+            if ((int)$error!==UPLOAD_ERR_OK || $size<1 || $size>self::MAX_BYTES || !is_uploaded_file($tmp) || strtolower(pathinfo($name,PATHINFO_EXTENSION))!=='csv') wp_die('Fichier CSV invalide.', '', array('response'=>400));
+            $f=fopen($tmp,'rb');
+            $first=$f?fgets($f):false;
+            if (!$first) { if($f)fclose($f); wp_die('CSV vide.', '', array('response'=>400)); }
+            $sep=substr_count($first,';')>=substr_count($first,',')?';':',';
+            rewind($f);
+            $heads=fgetcsv($f,0,$sep);
+            $heads=is_array($heads)?array_map('trim',$heads):array();
+            if(isset($heads[0])) $heads[0]=preg_replace('/^\xEF\xBB\xBF/','',$heads[0]);
+            if($heads!==self::columns()){fclose($f);wp_die('Colonnes non conformes au modèle premium.', '', array('response'=>400));}
+            $line=1;
+            while (($values=fgetcsv($f,0,$sep))!==false) {
+                $line++;
+                if (!count(array_filter($values,static function($v){return trim((string)$v)!=='';}))) continue;
+                if(count($values)!==count($heads) || count($rows)>=100){fclose($f);wp_die(esc_html('Colonnes invalides ou limite du lot atteinte : '.$name.' ligne '.$line), '', array('response'=>400));}
+                $row=array_combine($heads,array_map('sanitize_text_field',$values));
+                $row['status']=self::normalize_status($row['status']);
+                if (!$row['registration_deadline'] && !$row['registration_close_datetime'] && $row['event_start_datetime'] && self::is_datetime($row['event_start_datetime'])) {
+                    $date=new \DateTimeImmutable(substr($row['event_start_datetime'],0,10),new \DateTimeZone('UTC'));
+                    $row['registration_deadline']=$date->modify('-5 days')->format('Y-m-d');
+                    $row['registration_close_datetime']=$row['registration_deadline'].' 23:59:00';
+                }
+                $rows[]=$row;
+            }
+            fclose($f);
         }
-        $f=fopen($file['tmp_name'],'rb');
-        $first=$f?fgets($f):false;
-        if(!$first){ if($f)fclose($f); wp_die('CSV vide.', '', array('response'=>400)); }
-        $sep=substr_count($first,';')>=substr_count($first,',')?';':',';
-        rewind($f);
-        $heads=fgetcsv($f,0,$sep);
-        $heads=is_array($heads)?array_map('trim',$heads):array();
-        if(isset($heads[0])) $heads[0]=preg_replace('/^\xEF\xBB\xBF/','',$heads[0]);
-        if($heads!==self::columns()){ fclose($f); wp_die('Colonnes non conformes au modèle premium.', '', array('response'=>400)); }
-        $values=fgetcsv($f,0,$sep);
-        $extra=fgetcsv($f,0,$sep);
-        fclose($f);
-        if(!is_array($values)||count($values)!==count($heads) || ($extra!==false && count(array_filter($extra,static function($v){return trim((string)$v)!=='';}))>0)) {
-            wp_die('Une et une seule ligne événement est attendue.', '', array('response'=>400));
-        }
-        $row=array_combine($heads,array_map('sanitize_text_field',$values));
-        $row['status']=self::normalize_status($row['status']);
-        $errors=self::validate($row);
-        set_transient('ufsc_premium_event_draft_'.get_current_user_id(),
-           array('row'=>$row,'errors'=>$errors),15*MINUTE_IN_SECONDS);
+        if (!$rows) wp_die('Aucun événement trouvé.', '', array('response'=>400));
+        $stored=set_transient('ufsc_premium_event_draft_'.get_current_user_id(),array('rows'=>$rows,'token'=>wp_generate_uuid4()),30*MINUTE_IN_SECONDS);
+        if (!$stored) wp_die('Impossible de conserver la prévisualisation. Aucun événement créé.', '', array('response'=>500));
         wp_safe_redirect(admin_url('admin.php?page='.self::SLUG)); exit;
     }
     public static function create(): void {
@@ -202,23 +210,40 @@ final class Premium_Event_Import_Page {
         if (!\UFSC\Competitions\Capabilities::user_can_create()) wp_die('Création non autorisée.','',array('response'=>403));
         $key='ufsc_premium_event_draft_'.get_current_user_id();
         $draft=get_transient($key);
-        if(!is_array($draft)||!isset($draft['row'])||!is_array($draft['row'])) wp_die('Prévisualisation valide requise.', '', array('response'=>400));
-        $row=$draft['row'];
-        $row['status']=self::normalize_status((string)($row['status']??'draft'));
-        $errors=self::validate($row);
-        if($errors) wp_die(esc_html(implode(' / ',$errors)),'',array('response'=>400));
+        $token=sanitize_text_field(wp_unslash($_POST['batch_token']??''));
+        if(!is_array($draft)||empty($draft['rows'])||empty($draft['token'])||!hash_equals($draft['token'],$token)) wp_die('Prévisualisation valide requise.', '', array('response'=>400));
+        $selected=array_unique(array_map('absint',(array)($_POST['selected']??array())));
+        if (!$selected) wp_die('Sélectionnez au moins un événement.', '', array('response'=>400));
+        $results=array();
+        foreach ($selected as $index) {
+            if (!isset($draft['rows'][$index])) continue;
+            $row=$draft['rows'][$index];
+            $errors=self::validate($row);
+            if ($errors) { $results[]=array('message'=>$row['name'].' : '.implode(' / ',$errors)); continue; }
+            $results[]=self::create_row($row);
+        }
+        delete_transient($key);
+        set_transient('ufsc_premium_event_notice_'.get_current_user_id(),array('results'=>$results),10*MINUTE_IN_SECONDS);
+        wp_safe_redirect(admin_url('admin.php?page='.self::SLUG)); exit;
+    }
+    private static function create_row(array $row): array {
         global $wpdb;
         $table=Db::competitions_table();
         // Idempotence guard: never create a duplicate event with the same title, season and start date.
         $existing=$wpdb->get_var($wpdb->prepare(
-            "SELECT id FROM {$table} WHERE name=%s AND season=%s AND event_start_datetime=%s AND deleted_at IS NULL LIMIT 1",
-            $row['name'], $row['season'], $row['event_start_datetime']
+            "SELECT id FROM {$table} WHERE name=%s AND season=%s AND event_start_datetime=%s AND discipline=%s AND deleted_at IS NULL LIMIT 1",
+            $row['name'], $row['season'], $row['event_start_datetime'], $row['discipline']
         ));
-        if ($existing) wp_die('Événement déjà présent (ID '.absint($existing).'). Import annulé pour éviter un doublon.', '', array('response'=>409));
-        if(!empty($wpdb->last_error))wp_die('Contrôle des doublons indisponible.','',array('response'=>500));
+        if ($existing) return array('message'=>$row['name'].' : doublon ignoré.');
+        if(!empty($wpdb->last_error))return array('message'=>$row['name'].' : contrôle des doublons indisponible.');
         $repo=new \UFSC\Competitions\Repositories\CompetitionRepository();
         $id=$repo->save(array('name'=>$row['name'],'discipline'=>$row['discipline'],'type'=>$row['type'],'season'=>$row['season'],'event_start_datetime'=>$row['event_start_datetime'],'status'=>'draft'));
-        if(!$id)wp_die('Création native impossible.','',array('response'=>500));
+        if(!$id || is_wp_error($id) || !is_numeric($id) || (int)$id <= 0)return array('message'=>$row['name'].' : création native impossible.');
+        $id = (int)$id;
+        $persisted = $wpdb->get_var($wpdb->prepare("SELECT id FROM {$table} WHERE id=%d AND deleted_at IS NULL LIMIT 1", $id));
+        if (!empty($wpdb->last_error) || (int)$persisted !== $id) {
+            return array('message'=>$row['name'].' : création non confirmée en base. Vérifiez la liste avant toute nouvelle tentative.');
+        }
         $meta=array(
             'lieu_name'=>$row['venue_name'],
             'lieu_address'=>implode(', ',array_filter(array($row['venue_address1'],$row['venue_address2'],$row['venue_postcode'],$row['venue_city'],$row['venue_region']))),
@@ -230,14 +255,13 @@ final class Premium_Event_Import_Page {
         );
         $saved=\UFSC\Competitions\Services\CompetitionMeta::save($id,$meta);
         // Preserve the full original import for fields not supported by native metadata.
-        $source_saved=update_option('ufsc_competition_premium_meta_'.$id,$row,false);
+        $source_key='ufsc_competition_premium_meta_'.$id;
+        update_option($source_key,$row,false);
+        $source_saved = get_option($source_key, null) === $row;
         if(!$saved || !$source_saved){
-            delete_transient($key);
-            wp_die('Événement brouillon #'.absint($id).' créé, mais métadonnées incomplètes. Ouvrez la fiche native pour corriger ; ne réimportez pas.','',array('response'=>500));
+            return array('id'=>$id,'message'=>$row['name'].' : brouillon créé, métadonnées incomplètes ; corriger la fiche, ne pas réimporter.');
         }
-        delete_transient($key);
-        set_transient('ufsc_premium_event_notice_'.get_current_user_id(),array('id'=>$id),120);
-        wp_safe_redirect(admin_url('admin.php?page='.self::SLUG)); exit;
+        return array('id'=>$id,'message'=>$row['name'].' : événement créé en brouillon #'.$id);
     }
     public static function export(): void {
         $id=isset($_GET['competition_id'])?absint($_GET['competition_id']):0;
