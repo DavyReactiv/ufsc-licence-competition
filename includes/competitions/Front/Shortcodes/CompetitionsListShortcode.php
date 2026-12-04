@@ -26,22 +26,17 @@ class CompetitionsListShortcode {
 				'status'        => '',
 				'per_page'      => 10,
 				'show_filters'  => 1,
-				'require_login' => 1,
+				'require_login' => 0,
 				'require_club'  => 0,
 			),
 			$atts,
 			'ufsc_competitions'
 		);
 
-		$require_login = (int) $atts['require_login'] === 1;
-		if ( ! is_user_logged_in() ) {
-			if ( $require_login ) {
-				return $this->render_notice( esc_html__( 'Vous devez être connecté pour accéder aux compétitions.', 'ufsc-licence-competition' ) );
-			}
-
-			return '';
+		$public_calendar = (int) $atts['require_login'] !== 1 && (int) $atts['require_club'] !== 1;
+		if ( ! is_user_logged_in() && ! $public_calendar ) {
+			return $this->render_notice( esc_html__( 'Vous devez être connecté pour accéder aux compétitions.', 'ufsc-licence-competition' ) );
 		}
-
 		if ( (int) $atts['require_club'] === 1 ) {
 			$user_id = (int) get_current_user_id();
 			$club_id = function_exists( 'ufsc_lc_get_current_club_id' ) ? (int) ufsc_lc_get_current_club_id( $user_id ) : 0;
@@ -76,6 +71,10 @@ class CompetitionsListShortcode {
 		$offset = ( $current_page - 1 ) * $per_page;
 
 		$repository = new CompetitionReadRepository();
+		if ( $public_calendar ) {
+			// Filter before counts and pagination; never expose private event titles.
+			$filters['public_calendar'] = true;
+		}
 		$total = $repository->count( $filters );
 		$items = $repository->list( $filters, $per_page, $offset );
 
@@ -89,7 +88,7 @@ class CompetitionsListShortcode {
 				</div>
 				<div class="ufsc-competitions-hub__count"><strong>%4$s</strong><span>%5$s</span></div>
 			</div>',
-			esc_html__( 'ESPACE CLUB', 'ufsc-licence-competition' ),
+			esc_html__( 'CALENDRIER FÉDÉRAL', 'ufsc-licence-competition' ),
 			esc_html__( 'Calendrier & engagements', 'ufsc-licence-competition' ),
 			esc_html__( 'Filtrez les événements UFSC, consultez leurs informations et accédez rapidement aux inscriptions disponibles pour votre club.', 'ufsc-licence-competition' ),
 			esc_html( number_format_i18n( $total ) ),
@@ -225,7 +224,7 @@ class CompetitionsListShortcode {
 			if ( ! $access_result->can_register ) {
 				$restricted_badge = sprintf(
 					' <span class="ufsc-badge ufsc-badge-closed">%s</span>',
-					esc_html__( 'Accès restreint', 'ufsc-licence-competition' )
+					esc_html__( 'Inscription réservée', 'ufsc-licence-competition' )
 				);
 			}
 

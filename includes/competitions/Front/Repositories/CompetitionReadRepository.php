@@ -90,6 +90,21 @@ class CompetitionReadRepository {
 		$where = array();
 
 		$where[] = 'deleted_at IS NULL';
+		if ( ! empty( $filters['public_calendar'] ) ) {
+			// Use the canonical metadata reader rather than matching serialized options.
+			// Only explicitly public, non-draft events enter the SQL count and page.
+			$public_ids = array();
+			$table = Db::competitions_table();
+			$candidates = $wpdb->get_col( "SELECT id FROM {$table} WHERE deleted_at IS NULL AND status IN ('open','closed')" );
+			foreach ( (array) $candidates as $candidate ) {
+				$id = absint( $candidate );
+				if ( $id && ! empty( CompetitionMeta::get( $id )['public_read'] ) ) {
+					$public_ids[] = $id;
+				}
+			}
+			$where[] = $public_ids ? 'id IN (' . implode( ',', $public_ids ) . ')' : '1=0';
+			$where[] = "status IN ('open','closed')";
+		}
 
 		$status_filter = isset( $filters['status'] ) ? sanitize_key( (string) $filters['status'] ) : '';
 		if ( '' !== $status_filter ) {
