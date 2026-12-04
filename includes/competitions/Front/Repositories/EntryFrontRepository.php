@@ -1261,12 +1261,19 @@ class EntryFrontRepository {
 		}
 
 		$table = Db::entries_table();
+		// Compare-and-set: a concurrent status transition cannot silently overwrite this one.
+		$where = array( 'id' => $entry_id, $status_field => $entry->{$status_field} ?? null );
+		$formats = array( '%d', '%s' );
+		if ( $this->has_column( 'deleted_at' ) ) {
+			$where['deleted_at'] = null;
+			$formats[] = '%s';
+		}
 		$updated = $wpdb->update(
 			$table,
 			$data,
-			array( 'id' => $entry_id ),
+			$where,
 			$this->build_formats( $data ),
-			array( '%d' )
+			$formats
 		);
 
 		$this->maybe_log_db_error( __METHOD__ . ':update_status' );
@@ -1276,6 +1283,9 @@ class EntryFrontRepository {
 		}
 
 		$refreshed = $this->get( $entry_id );
+		if ( 1 !== $updated || ! $refreshed || $this->get_entry_status( $refreshed ) !== $status ) {
+			return $this->build_result( false, __( 'Modification concurrente ou statut non confirmé. Actualisez le dossier.', 'ufsc-licence-competition' ), $refreshed );
+		}
 
 		return $this->build_result( true, __( 'Statut mis à jour.', 'ufsc-licence-competition' ), $refreshed );
 	}
