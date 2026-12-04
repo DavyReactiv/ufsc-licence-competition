@@ -251,7 +251,7 @@ final class Premium_Event_Import_Page {
             'event_end_estimated'=>$row['event_end_datetime'],
             'registration_deadline'=>$row['registration_close_datetime'] ?: ($row['registration_deadline'] ? $row['registration_deadline'].' 23:59:59' : ''),
             'organizer_contact_name'=>$row['contact_name'],'organizer_phone'=>$row['contact_phone'],'organizer_email'=>$row['contact_email'],
-            'club_notes'=>$row['notes_complementaires'],'notes_club_format'=>'plain','require_valid_license'=>true,'public_read'=>false
+            'club_notes'=>$row['notes_complementaires'],'notes_club_format'=>'plain','require_valid_license'=>true,'public_read'=>true
         );
         $saved=\UFSC\Competitions\Services\CompetitionMeta::save($id,$meta);
         // Preserve the full original import for fields not supported by native metadata.
