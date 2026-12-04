@@ -21,7 +21,7 @@ class CompetitionDetailsShortcode {
 		$atts = shortcode_atts(
 			array(
 				'id'            => '',
-				'require_login' => 1,
+				'require_login' => 0,
 				'require_club'  => 0,
 			),
 			$atts,
@@ -43,6 +43,13 @@ class CompetitionDetailsShortcode {
 
 		if ( ! $competition ) {
 			return $this->render_notice( esc_html__( 'Compétition introuvable.', 'ufsc-licence-competition' ) );
+		}
+
+		// Anonymous public detail uses only explicitly published public events.
+		if ( ! is_user_logged_in() && ( (int) $atts['require_login'] === 1 || (int) $atts['require_club'] === 1 ||
+			! in_array( (string) $competition->status, array( 'open', 'closed' ), true ) ||
+			empty( \UFSC\Competitions\Services\CompetitionMeta::get( $id )['public_read'] ) ) ) {
+			return $this->render_notice( esc_html__( 'Cette compétition n’est pas accessible publiquement.', 'ufsc-licence-competition' ) );
 		}
 
 		$access      = new CompetitionAccess();
@@ -133,7 +140,7 @@ class CompetitionDetailsShortcode {
 		if ( ! empty( $competition->organizer_email ) ) {
 			$contact_bits[] = (string) $competition->organizer_email;
 		}
-		if ( $contact_bits ) {
+		if ( $contact_bits && is_user_logged_in() ) {
 			$info_rows[ __( 'Contact organisateur', 'ufsc-licence-competition' ) ] = implode( ' · ', $contact_bits );
 		}
 
@@ -206,7 +213,7 @@ class CompetitionDetailsShortcode {
 				</section>
 			<?php endif; ?>
 
-			<?php if ( '' !== $club_notes_html ) : ?>
+			<?php if ( is_user_logged_in() && '' !== $club_notes_html ) : ?>
 				<section class="ufsc-competition-section ufsc-competition-section--notes">
 					<?php echo wp_kses_post( $club_notes_html ); ?>
 				</section>
@@ -245,7 +252,7 @@ class CompetitionDetailsShortcode {
 					</section>
 			</div>
 
-			<?php do_action( 'ufsc_competitions_front_after_details', $competition ); ?>
+			<?php if ( is_user_logged_in() ) { do_action( 'ufsc_competitions_front_after_details', $competition ); } ?>
 
 			<section class="ufsc-competition-section ufsc-competition-registration">
 				<h3><?php echo esc_html__( 'Inscrire votre club', 'ufsc-licence-competition' ); ?></h3>
@@ -258,7 +265,7 @@ class CompetitionDetailsShortcode {
 
 				<?php
 				$register_result = $access->can_register( (int) $competition->id, $club_id, $user_id );
-				if ( $register_result->allowed ) :
+				if ( is_user_logged_in() && $register_result->can_register ) :
 					do_action( 'ufsc_competitions_front_registration_box', $competition );
 				else :
 					?>
@@ -283,6 +290,9 @@ class CompetitionDetailsShortcode {
 	}
 
 	private function render_restricted_notice( $access_result ): string {
+		if ( ! is_user_logged_in() ) {
+			return '<div class="notice notice-info"><p>' . esc_html__( 'Les inscriptions sont réservées aux clubs autorisés. Connectez-vous pour vérifier votre éligibilité.', 'ufsc-licence-competition' ) . '</p><p><a class="button button-primary" href="' . esc_url( wp_login_url( Front::get_competition_details_url( Front::get_competition_id_from_request() ?: 0 ) ) ) . '">' . esc_html__( 'Se connecter', 'ufsc-licence-competition' ) . '</a></p></div>';
+		}
 		$message        = __( 'Inscriptions non disponibles pour votre club.', 'ufsc-licence-competition' );
 		$reason_message = '';
 		$list_url       = function_exists( 'ufsc_lc_get_competitions_list_url' ) ? ufsc_lc_get_competitions_list_url() : '';
