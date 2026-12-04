@@ -45,6 +45,9 @@ class CompetitionAccess {
 
 	public function can_register( int $competition_id, int $club_id = 0, int $user_id = 0 ): AccessResult {
 		$user_id = $this->resolve_user_id( $user_id );
+		if ( $user_id <= 0 ) {
+			return $this->apply_capabilities( AccessResult::deny( 'not_logged_in', array( 'scope' => 'register' ) ), 'register' );
+		}
 
 		if ( $this->is_admin_bypass( $user_id ) ) {
 			return $this->apply_capabilities( AccessResult::allow( array( 'scope' => 'register', 'admin' => true ) ), 'register' );
@@ -87,6 +90,9 @@ class CompetitionAccess {
 
 	public function can_register_for_club( int $competition_id, int $club_id, int $user_id = 0 ): AccessResult {
 		$user_id = $this->resolve_user_id( $user_id );
+		if ( $user_id <= 0 ) {
+			return $this->apply_capabilities( AccessResult::deny( 'not_logged_in', array( 'scope' => 'register' ) ), 'register' );
+		}
 		$settings = $this->get_settings( $competition_id );
 		$result = $this->evaluate_access( $competition_id, $settings, $club_id, $user_id, 'register' );
 
