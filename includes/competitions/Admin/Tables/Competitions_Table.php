@@ -49,6 +49,7 @@ class Competitions_Table extends \WP_List_Table {
 			'name'       => __( 'Nom', 'ufsc-licence-competition' ),
 			'entries'    => __( 'Inscrits', 'ufsc-licence-competition' ),
 			'access'     => __( 'Accès', 'ufsc-licence-competition' ),
+			'visibility' => __( 'Visibilité', 'ufsc-licence-competition' ),
 			'discipline' => __( 'Discipline', 'ufsc-licence-competition' ),
 			'type'       => __( 'Type', 'ufsc-licence-competition' ),
 			'season'     => __( 'Saison', 'ufsc-licence-competition' ),
@@ -56,6 +57,15 @@ class Competitions_Table extends \WP_List_Table {
 			'event'      => __( 'Début', 'ufsc-licence-competition' ),
 			'updated'    => __( 'Maj', 'ufsc-licence-competition' ),
 		);
+	}
+
+	public function column_visibility( $item ) {
+		$status = (string) ( $item->status ?? '' );
+		if ( ! empty( $item->deleted_at ) || ! in_array( $status, array( 'open', 'closed' ), true ) ) {
+			return esc_html__( 'Masquée', 'ufsc-licence-competition' );
+		}
+		$meta = \UFSC\Competitions\Services\CompetitionMeta::get( (int) $item->id );
+		return ! empty( $meta['public_read'] ) ? esc_html__( 'Publique', 'ufsc-licence-competition' ) : esc_html__( 'Non publique', 'ufsc-licence-competition' );
 	}
 
 	public function column_access( $item ) {
@@ -425,19 +435,19 @@ class Competitions_Table extends \WP_List_Table {
 			esc_html( $name )
 		);
 
-		return $title . $this->row_actions( $actions );
+		return $title . ( $actions ? '<details class="ufsc-competition-row-actions"><summary>' . esc_html__( 'Actions', 'ufsc-licence-competition' ) . '</summary><div style="padding:6px 0;overflow-wrap:anywhere">' . implode( ' · ', $actions ) . '</div></details>' : '' );
 	}
 
 	public function column_default( $item, $column_name ) {
 		switch ( $column_name ) {
 			case 'discipline':
-				return esc_html( (string) ( $item->discipline ?? '' ) );
+				return esc_html( \UFSC\Competitions\Services\CompetitionFilters::get_discipline_label( (string) ( $item->discipline ?? '' ) ) );
 			case 'type':
-				return esc_html( (string) ( $item->type ?? '' ) );
+				return esc_html( \UFSC\Competitions\Services\CompetitionFilters::get_type_label( (string) ( $item->type ?? '' ) ) );
 			case 'season':
 				return esc_html( $this->format_season_display( (string) ( $item->season ?? '' ), (string) ( $item->event_start_datetime ?? '' ) ) );
 			case 'status':
-				return esc_html( (string) ( $item->status ?? '' ) );
+				return esc_html( \UFSC\Competitions\Services\CompetitionFilters::get_status_label( (string) ( $item->status ?? '' ) ) );
 			case 'event':
 				$dt = (string) ( $item->event_start_datetime ?? '' );
 				return esc_html( function_exists( 'ufsc_lc_format_datetime' ) ? ufsc_lc_format_datetime( $dt ) : ( $dt ?: '—' ) );
@@ -496,6 +506,8 @@ class Competitions_Table extends \WP_List_Table {
 		}
 
 		return array(
+			'make_public' => __( 'Rendre publiques', 'ufsc-licence-competition' ),
+			'make_private' => __( 'Retirer du calendrier public', 'ufsc-licence-competition' ),
 			'archive' => __( 'Archiver', 'ufsc-licence-competition' ),
 			'trash'   => __( 'Mettre à la corbeille', 'ufsc-licence-competition' ),
 		);
