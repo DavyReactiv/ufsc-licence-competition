@@ -224,7 +224,7 @@ class CompetitionsListShortcode {
 			if ( ! $access_result->can_register ) {
 				$restricted_badge = sprintf(
 					' <span class="ufsc-badge ufsc-badge-closed">%s</span>',
-					esc_html__( 'Inscription réservée', 'ufsc-licence-competition' )
+					esc_html( $user_id ? $access->get_denied_message( $access_result ) : __( 'Connectez-vous pour vérifier votre éligibilité', 'ufsc-licence-competition' ) )
 				);
 			}
 
