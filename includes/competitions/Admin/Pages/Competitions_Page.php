@@ -305,7 +305,7 @@ class Competitions_Page {
 		$allowed_regions          = is_array( $event_meta['allowed_regions'] ?? null ) ? $event_meta['allowed_regions'] : array();
 		$allowed_disciplines      = is_array( $event_meta['allowed_disciplines'] ?? null ) ? $event_meta['allowed_disciplines'] : array();
 		$allowed_club_ids         = is_array( $event_meta['allowed_club_ids'] ?? null ) ? $event_meta['allowed_club_ids'] : array();
-		$public_read              = ! empty( $event_meta['public_read'] );
+		$public_read              = ! $is_edit || ! empty( $event_meta['public_read'] );
 		$require_affiliated       = isset( $event_meta['require_affiliated'] ) ? (bool) $event_meta['require_affiliated'] : true;
 		$require_logged_in_club   = isset( $event_meta['require_logged_in_club'] ) ? (bool) $event_meta['require_logged_in_club'] : true;
 		$require_valid_license    = ! empty( $event_meta['require_valid_license'] );
@@ -771,7 +771,7 @@ class Competitions_Page {
 									<input type="checkbox" name="public_read" value="1" <?php checked( $public_read ); ?> />
 									<?php esc_html_e( 'Accès public (lecture seule)', 'ufsc-licence-competition' ); ?>
 								</label>
-								<p class="description"><?php esc_html_e( 'Tout le monde peut voir le détail, mais les inscriptions suivent les règles ci-dessus.', 'ufsc-licence-competition' ); ?></p>
+								<p class="description"><?php esc_html_e( 'Affiche les événements ouverts ou clôturés dans le calendrier public, indépendamment de la région. Les inscriptions restent soumises aux règles ci-dessus.', 'ufsc-licence-competition' ); ?></p>
 							</td>
 						</tr>
 						<tr>
@@ -889,6 +889,31 @@ class Competitions_Page {
 
 		if ( empty( $ids ) || ! $this->repository ) {
 			$this->redirect_notice( 'invalid' );
+		}
+
+		if ( in_array( $action, array( 'make_public', 'make_private' ), true ) ) {
+			if ( 'POST' !== ( $_SERVER['REQUEST_METHOD'] ?? '' ) || ! method_exists( $this->repository, 'assert_competition_in_scope' ) ) {
+				$this->redirect_notice( 'invalid' );
+			}
+			$ids = array_unique( $ids );
+			// Validate the full selection before making any change.
+			foreach ( $ids as $id ) {
+				$this->repository->assert_competition_in_scope( $id );
+				$item = $this->repository->get( $id );
+				if ( ! $item || ! in_array( (string) $item->status, array( 'draft', 'open', 'closed' ), true ) || ! CompetitionMeta::has_rules( $id ) ) {
+					$this->redirect_notice( 'visibility_invalid' );
+				}
+			}
+			$public = 'make_public' === $action;
+			foreach ( $ids as $id ) {
+				$meta = CompetitionMeta::get( $id );
+				if ( (bool) $meta['public_read'] === $public ) { continue; }
+				$meta['public_read'] = $public;
+				if ( ! CompetitionMeta::save( $id, $meta ) || (bool) CompetitionMeta::get( $id )['public_read'] !== $public ) {
+					$this->redirect_notice( 'visibility_partial' );
+				}
+			}
+			$this->redirect_notice( 'visibility_saved' );
 		}
 
 		foreach ( $ids as $id ) {
@@ -1298,6 +1323,9 @@ class Competitions_Page {
 		}
 
 		$map = array(
+			'visibility_saved' => array( 'success', __( 'Visibilité mise à jour. Les règles d’inscription sont conservées.', 'ufsc-licence-competition' ) ),
+			'visibility_invalid' => array( 'error', __( 'Sélection invalide : vérifiez les statuts et les règles d’accès des compétitions. Aucune visibilité modifiée.', 'ufsc-licence-competition' ) ),
+			'visibility_partial' => array( 'error', __( 'Mise à jour interrompue. Vérifiez la colonne Visibilité avant de réessayer.', 'ufsc-licence-competition' ) ),
 			'saved'     => array( 'success', __( 'Sauvegardé.', 'ufsc-licence-competition' ) ),
 			'invalid'   => array( 'error', __( 'Données invalides.', 'ufsc-licence-competition' ) ),
 			'not_found' => array( 'error', __( 'Élément introuvable.', 'ufsc-licence-competition' ) ),
