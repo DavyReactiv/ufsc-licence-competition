@@ -30,6 +30,7 @@ class EntriesModule {
 			return;
 		}
 		$registered = true;
+		add_action( 'admin_post_ufsc_entry_receipt', array( __CLASS__, 'download_receipt' ) );
 
 		add_action( 'admin_post_ufsc_competitions_entry_create', array( EntryActions::class, 'handle_create' ) );
 		add_action( 'admin_post_ufsc_competitions_entry_update', array( EntryActions::class, 'handle_update' ) );
@@ -50,6 +51,33 @@ class EntriesModule {
 
 		add_action( 'wp_ajax_ufsc_competitions_compute_category', array( __CLASS__, 'handle_compute_category' ) );
 		add_action( 'wp_ajax_ufsc_competitions_license_search', array( __CLASS__, 'handle_license_search' ) );
+	}
+
+	/** Current-state receipt, available only to the authenticated owning club. */
+	public static function download_receipt(): void {
+		$id = absint( $_GET['entry_id'] ?? 0 );
+		$cid = absint( $_GET['competition_id'] ?? 0 );
+		if ( ! is_user_logged_in() || ! $id || ! $cid ) wp_die( 'Accès refusé.', '', array( 'response' => 403 ) );
+		check_admin_referer( 'ufsc_entry_receipt_' . $cid . '_' . $id );
+		$cap = class_exists( '\UFSC_LC_Settings_Page' ) ? \UFSC_LC_Settings_Page::get_club_access_capability() : '';
+		$cap = apply_filters( 'ufsc_competitions_front_entry_capability', $cap );
+		if ( $cap && ( ! function_exists( 'ufsc_lc_user_can' ) || ! \ufsc_lc_user_can( $cap ) ) ) wp_die( 'Accès refusé.', '', array( 'response' => 403 ) );
+		$club = function_exists( 'ufsc_lc_get_current_club_id' ) ? absint( ufsc_lc_get_current_club_id( get_current_user_id() ) ) : 0;
+		$repo = new EntryFrontRepository();
+		$entry = $repo->get( $id );
+		$competition = self::get_competition( $cid );
+		if ( ! $club || ! $competition || ! $entry || ! empty( $entry->deleted_at ) || absint( $entry->club_id ?? 0 ) !== $club || absint( $entry->competition_id ?? 0 ) !== $cid ) wp_die( 'Justificatif indisponible.', '', array( 'response' => 403 ) );
+		$status = \UFSC\Competitions\Entries\EntriesWorkflow::normalize_status( $repo->get_entry_status( $entry ) );
+		if ( ! in_array( $status, array( 'submitted', 'pending', 'approved' ), true ) ) wp_die( 'Aucune inscription transmise ou validée à cette date.', '', array( 'response' => 409 ) );
+		$reference = 'UFSC-' . $cid . '-' . $id;
+		$label = 'approved' === $status ? 'Validée par l’administration UFSC' : 'Transmise, en attente de validation UFSC';
+		$body = implode( "\n", array( 'UFSC — Justificatif d’inscription sportive', 'Référence : ' . $reference, 'Compétition : ' . sanitize_text_field( $competition->name ?? '' ), 'Club (ID) : ' . $club, 'Statut constaté : ' . $label, 'Transmission : ' . sanitize_text_field( $entry->submitted_at ?? 'Non renseignée' ), 'Édité le : ' . current_time( 'mysql' ), '', 'Ce justificatif constate le statut à la date d’édition. Il ne garantit pas une validation ultérieure ni le paiement.' ) );
+		nocache_headers();
+		header( 'Content-Type: text/plain; charset=UTF-8' );
+		header( 'Content-Disposition: attachment; filename="' . $reference . '.txt"' );
+		header( 'X-Content-Type-Options: nosniff' );
+		echo $body;
+		exit;
 	}
 
 	public static function render( $competition ): void {
