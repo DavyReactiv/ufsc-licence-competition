@@ -11,6 +11,36 @@ if ( ! defined( 'ABSPATH' ) ) {
 class EntryDeduplication {
 	const UNIQUE_INDEX_NAME = 'uniq_competition_licensee';
 
+	/** Serialize licensed inserts across both repositories, including legacy schemas without a unique index. */
+	public static function guarded_insert( string $table, array $data, array $formats ): int {
+		global $wpdb;
+		$cid = (int) ( $data['competition_id'] ?? 0 );
+		$license = (int) ( $data['licensee_id'] ?? $data['licence_id'] ?? 0 );
+		if ( $cid <= 0 ) return 0;
+		if ( $license <= 0 ) {
+			// External identities have no reliable shared licence key.
+			return $wpdb->insert( $table, $data, $formats ) === 1 ? (int) $wpdb->insert_id : 0;
+		}
+		$column = self::get_licensee_column();
+		if ( ! in_array( $column, array( 'licensee_id', 'licence_id' ), true ) ) return 0;
+		$lock = 'ufsc:' . substr( hash( 'sha256', DB_NAME . ':' . $table . ':' . $cid . ':' . $license ), 0, 55 );
+		if ( (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 5)', $lock ) ) !== '1' ) return 0;
+		try {
+			$where = "{$column}=%d";
+			if ( Db::has_table_column( $table, 'licence_id' ) && 'licensee_id' === $column ) {
+				$where = "({$column}=%d OR (COALESCE({$column},0)=0 AND licence_id=%d))";
+			}
+			$args = array( $cid, $license );
+			if ( strpos( $where, ' OR ' ) !== false ) $args[] = $license;
+			$active = Db::has_table_column( $table, 'deleted_at' ) ? ' AND deleted_at IS NULL' : '';
+			$existing = $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$table} WHERE competition_id=%d AND {$where}{$active} LIMIT 1", $args ) );
+			if ( $wpdb->last_error || $existing !== null ) return 0;
+			return $wpdb->insert( $table, $data, $formats ) === 1 ? (int) $wpdb->insert_id : 0;
+		} finally {
+			$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) );
+		}
+	}
+
 	public static function register_cli_commands(): void {
 		if ( ! defined( 'WP_CLI' ) || ! WP_CLI || ! class_exists( '\\WP_CLI' ) ) {
 			return;
