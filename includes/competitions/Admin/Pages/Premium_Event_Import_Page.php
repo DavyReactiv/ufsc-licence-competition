@@ -76,7 +76,7 @@ final class Premium_Event_Import_Page {
         $rows = is_array($draft) ? ($draft['rows'] ?? (isset($draft['row']) ? array($draft['row']) : array())) : array();
         $draft = $rows ? $draft : null;
         echo '<div class="wrap"><h1>Import événements premium</h1>';
-        echo '<p>Créez un événement à partir d’un CSV, puis complétez sa fiche avant publication. Aucun combat ni inscription n’est importé ici.</p>';
+        echo '<p>Importez un ou plusieurs fichiers CSV, contrôlez les événements, puis créez uniquement les brouillons sélectionnés. Aucun combat ni inscription n’est importé ici.</p>';
         echo '<p><strong>1. Choisir le CSV &nbsp; → &nbsp; 2. Contrôler &nbsp; → &nbsp; 3. Créer le brouillon &nbsp; → &nbsp; 4. Configurer et ouvrir les inscriptions</strong></p>';
         if (is_array($notice) && isset($notice['results'])) {
             echo '<h2>Rapport de création</h2><ul>';
@@ -105,13 +105,14 @@ final class Premium_Event_Import_Page {
             $valid = 0;
             foreach ($rows as $index => $row) {
                 $errors = self::validate($row);
-                echo '<details open><summary>' . esc_html($row['name'] . ' — ' . $row['discipline']) . '</summary>';
+                echo '<details' . ($errors || count($rows)===1 ? ' open' : '') . '><summary>' . esc_html(($errors ? 'À corriger — ' : 'Prêt — ') . $row['name'] . ' — ' . $row['discipline']) . '</summary>';
                 if ($errors) { echo '<p>' . esc_html(implode(' / ', $errors)) . '</p>'; }
                 else { $valid++; echo '<label><input type="checkbox" name="selected[]" value="' . (int)$index . '" checked> Créer cet événement en brouillon</label>'; }
                 echo '<table class="widefat striped"><tbody>';
                 foreach ($row as $k=>$v) { echo '<tr><th>' . esc_html(self::labels()[$k] ?? $k) . '</th><td>' . esc_html($v) . '</td></tr>'; }
                 echo '</tbody></table></details>';
             }
+            echo '<p><strong>' . esc_html((string)$valid) . ' événement(s) conforme(s) sur ' . esc_html((string)count($rows)) . '.</strong> Ouvrez chaque fiche pour vérifier sa sélection et ses données.</p>';
             if ($valid) submit_button('Créer les événements sélectionnés en brouillon');
             echo '</form>';
         }
@@ -227,6 +228,22 @@ final class Premium_Event_Import_Page {
         wp_safe_redirect(admin_url('admin.php?page='.self::SLUG)); exit;
     }
     private static function create_row(array $row): array {
+        global $wpdb;
+        $table=Db::competitions_table();
+        // Serialize premium import writes, including different users and
+        // repeated submissions. The SQL duplicate comparison stays canonical.
+        $lock='ufsc:premium:'.substr(hash('sha256',DB_NAME.':'.$table),0,48);
+        if ('1' !== (string)$wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 5)',$lock))) {
+            return array('message'=>$row['name'].' : import occupé ou verrou indisponible. Aucune création pour cette ligne.');
+        }
+        try {
+            return self::create_row_locked($row);
+        } finally {
+            $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)',$lock));
+        }
+    }
+
+    private static function create_row_locked(array $row): array {
         global $wpdb;
         $table=Db::competitions_table();
         // Idempotence guard: never create a duplicate event with the same title, season and start date.
