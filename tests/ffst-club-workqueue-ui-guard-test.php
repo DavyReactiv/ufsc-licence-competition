@@ -14,7 +14,7 @@ $checks = array(
     'Same filter in row and count queries' => strpos( $page, 'count_batch_rows_filtered($batch_id,$status_filter,$lot_search,$club_filter)' ) !== false
         && strpos( $page, 'get_batch_rows_filtered($batch_id,$status_filter,$lot_search,$per_page,$offset,$club_filter)' ) !== false,
     'Status and pagination preserve club' => strpos( $page, "'ffst_club'=>\$club_filter,'ffst_page'=>1" ) !== false
-        && strpos( $page, "'ffst_club'=>\$club_filter,'ffst_page'=>\$page_number" ) !== false,
+        && strpos( $page, "'ffst_club'=>\$club_filter,'ffst_review'=>\$review_filter,'ffst_source'=>\$source_filter,'ffst_page'=>\$page_number" ) !== false,
     'Club selector in main search form' => strpos( $page, 'id="ffst-source-club"' ) !== false,
     'Workqueue UI' => strpos( $page, 'ufsc-ffst-club-workqueue' ) !== false,
     'Per-club counters visible' => strpos( $page, 'conflict_rows' ) !== false && strpos( $page, 'matched_rows' ) !== false,
