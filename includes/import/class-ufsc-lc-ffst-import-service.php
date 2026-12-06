@@ -654,6 +654,44 @@ class UFSC_LC_FFST_Import_Service {
         return false;
     }
 
+    /** Read-only classification of all matched/applied rows, independent of lot confirmation. */
+    public function get_batch_live_review($id){
+        global $wpdb;
+        $result=array('available'=>false,'counts'=>array_fill_keys(array('validated_same','validated_missing','pending_same','pending_missing','review','unmatched'),0),'rows'=>array());
+        $batch=$this->get_batch($id);
+        $table=$wpdb->prefix.'ufsc_licences';
+        if(!$batch || !function_exists('ufsc_get_licence_status_from_record') || !$this->column_exists($table,'numero_licence_ffst'))return $result;
+        $cursor=0;
+        do{
+            $rows=$wpdb->get_results($wpdb->prepare(
+                "SELECT r.id AS staging_id,r.ffst_number AS staging_number,r.match_status AS staging_status,l.* FROM {$this->rows_table()} r LEFT JOIN {$table} l ON l.id=r.match_licence_id WHERE r.batch_id=%d AND r.id>%d ORDER BY r.id ASC LIMIT 250",
+                absint($id),$cursor
+            ));
+            if(!is_array($rows)||!empty($wpdb->last_error))return array('available'=>false,'counts'=>array(),'rows'=>array());
+            foreach($rows as $row){
+                $cursor=absint($row->staging_id);
+                $category='review';
+                $status='';
+                if(!in_array($row->staging_status,array(self::MATCHED,self::APPLIED),true)){
+                    $category='unmatched';
+                }elseif(!empty($row->id)&&!empty($row->staging_number)&&$this->licence_matches_ffst_season($row,$batch->season_end_year)){
+                    $status=ufsc_get_licence_status_from_record($row);
+                    $number=trim((string)($row->numero_licence_ffst??''));
+                    $same=''!==$number&&0===strcasecmp($number,trim((string)$row->staging_number));
+                    $missing=''===$number && self::MATCHED===$row->staging_status;
+                    if($same||$missing){
+                        if('valide'===$status)$category=$same?'validated_same':'validated_missing';
+                        elseif(in_array($status,array('brouillon','en_attente'),true))$category=$same?'pending_same':'pending_missing';
+                    }
+                }
+                $result['counts'][$category]++;
+                $result['rows'][$cursor]=array('category'=>$category,'status'=>$status);
+            }
+        }while(count($rows)===250);
+        $result['available']=true;
+        return $result;
+    }
+
     /** Read-only live master status for staged, applied numbers, bounded reads. */
     public function get_batch_master_status_summary($id){
         global $wpdb;
