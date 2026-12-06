@@ -161,11 +161,14 @@ class UFSC_LC_FFST_Import_Page {
 		$counts_consistent=$batch?((int)$batch->total_rows===(int)$actual_rows):true;
         $matched_count=0;$unknown_count=0;$applied_count=0;
         $master_summary=array('available'=>false);
+        $live_review=array('available'=>false,'rows'=>array(),'counts'=>array());
+        $review_labels=array('validated_same'=>'Validée — numéro identique','validated_missing'=>'Validée — numéro manquant','pending_same'=>'À valider — numéro identique','pending_missing'=>'À rapprocher puis valider','review'=>'Contrôle manuel nécessaire','unmatched'=>'Correspondance non confirmée');
         if($batch){
             $matched_count=$service->get_batch_status_count($batch_id,UFSC_LC_FFST_Import_Service::MATCHED);
             $applied_count=$service->get_batch_status_count($batch_id,UFSC_LC_FFST_Import_Service::APPLIED);
             $unknown_count=$service->get_batch_unknown_status_count($batch_id);
             $master_summary=$service->get_batch_master_status_summary($batch_id);
+            $live_review=$service->get_batch_live_review($batch_id);
         }
 		$season=$this->active_season_end_year();
 		?>
@@ -244,6 +247,16 @@ class UFSC_LC_FFST_Import_Page {
                             <?php if(''!==$lot_search): ?>Recherche : <strong><?php echo esc_html($lot_search); ?></strong>.<?php endif; ?>
                         </div>
                     <?php endif; ?>
+                    <section class="ufsc-ffst-live-review" style="border:1px solid #dcdcde;border-radius:10px;padding:16px;margin:16px 0;background:#fff">
+                    <h3>Priorités de mise à jour UFSC — avant rapprochement</h3>
+                    <p>État actuel des licences associées dans UFSC Gestion, sur l’ensemble du lot. Ces indications sont en lecture seule : les correspondances doivent encore être revérifiées avant toute écriture.</p>
+                    <?php if(!empty($live_review['available']) && array_sum($live_review['counts'])===$actual_rows): ?>
+                    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px">
+                    <?php foreach($review_labels as $key=>$label): ?><div style="padding:12px;border:1px solid #dce6f1;border-radius:8px"><strong style="display:block;font-size:24px"><?php echo esc_html($live_review['counts'][$key]); ?></strong><?php echo esc_html($label); ?></div><?php endforeach; ?>
+                    </div>
+                    <p>Une licence déjà validée avec le même numéro ne nécessite normalement aucune modification de sa fiche. Les brouillons et attentes doivent suivre le parcours de validation UFSC Gestion. Les conflits, licences désactivées et correspondances incertaines restent à contrôler.</p>
+                    <?php else: ?><p role="status">Lecture des statuts réels indisponible ou lot incohérent. Aucun résultat estimé.</p><?php endif; ?>
+                    </section>
                     <section class="ufsc-ffst-master-summary" aria-label="État réel des licences UFSC" style="border:1px solid #dcdcde;border-radius:10px;padding:16px;margin:16px 0;background:#fff">
                         <h3 style="margin-top:0">Centre de synchronisation — état réel du lot</h3>
                         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px">
@@ -407,8 +420,9 @@ class UFSC_LC_FFST_Import_Page {
 									<div role="cell"><?php echo esc_html($row->club_name?:'—'); ?></div>
 									<div role="cell"><?php if($row->match_licence_id && current_user_can('manage_options') && class_exists('UFSC_SQL_Admin',false)): ?><a href="<?php echo esc_url(add_query_arg(array('page'=>'ufsc_lc_licences','action'=>'view','licence_id'=>absint($row->match_licence_id)),admin_url('admin.php'))); ?>" target="_blank" rel="noopener"><?php echo esc_html('#'.(int)$row->match_licence_id); ?></a><?php else: ?><?php echo $row->match_licence_id?esc_html('#'.(int)$row->match_licence_id):'—'; ?><?php endif; ?></div>
 									<div role="cell"><?php echo $this->status_badge($row->match_status); ?>
+                                        <?php if(!empty($live_review['available']) && isset($live_review['rows'][$row->id])): $live=$live_review['rows'][$row->id]; ?><br><strong><?php echo esc_html($review_labels[$live['category']]); ?></strong><?php if($live['status']): ?><br><small>Statut UFSC : <?php echo esc_html($live['status']); ?></small><?php endif; ?><?php endif; ?>
                                         <?php if ('matched' === $row->match_status && !empty($row->previous_ffst_number) && 0 === strcasecmp(trim((string)$row->previous_ffst_number), trim((string)$row->ffst_number))) : ?>
-                                            <br><strong><?php echo esc_html__('Numéro FFST déjà enregistré — à confirmer dans ce lot', 'ufsc-licence-competition'); ?></strong>
+                                            <br><strong><?php echo esc_html__('Numéro déjà enregistré lors de l’analyse — confirmation du lot distincte', 'ufsc-licence-competition'); ?></strong>
                                         <?php endif; ?></div>
 									<div role="cell"><?php echo esc_html($row->match_message); ?>
                                         <?php if(class_exists('UFSC_LC_FFST_Resolution_Admin',false)) UFSC_LC_FFST_Resolution_Admin::render_row_link($batch,$row); ?>
