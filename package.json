@@ -11,6 +11,6 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.55.0",
-    "@wordpress/env": "12.2.0"
+    "@wordpress/env": "12.3.0"
   }
 }
