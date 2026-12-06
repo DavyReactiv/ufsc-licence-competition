@@ -573,7 +573,7 @@ class UFSC_LC_FFST_Import_Service {
      * Read-only query across the ENTIRE staged FFST batch.
      * Existing retrieval methods are intentionally preserved for callers.
      */
-    private function build_batch_search_conditions( $id, $status, $search, $club_name = '' ) {
+    private function build_batch_search_conditions( $id, $status, $search, $club_name = '', $review_ids = null ) {
         global $wpdb;
         $allowed = array( self::MATCHED, self::AMBIGUOUS, self::NOT_FOUND, self::CONFLICT, self::APPLIED );
         $args = array( absint( $id ) );
@@ -602,12 +602,16 @@ class UFSC_LC_FFST_Import_Service {
             }
             $where .= ' AND (' . implode( ' OR ', $clauses ) . ')';
         }
+        if ( is_array( $review_ids ) ) {
+            $review_ids = array_values( array_unique( array_filter( array_map( 'absint', $review_ids ) ) ) );
+            $where .= $review_ids ? ' AND id IN (' . implode( ',', $review_ids ) . ')' : ' AND 1=0';
+        }
         return array( $where, $args );
     }
 
-    public function get_batch_rows_filtered( $id, $status = '', $search = '', $limit = 100, $offset = 0, $club_name = '' ) {
+    public function get_batch_rows_filtered( $id, $status = '', $search = '', $limit = 100, $offset = 0, $club_name = '', $review_ids = null ) {
         global $wpdb;
-        list( $where, $args ) = $this->build_batch_search_conditions( $id, $status, $search, $club_name );
+        list( $where, $args ) = $this->build_batch_search_conditions( $id, $status, $search, $club_name, $review_ids );
         $args[] = max( 1, min( 500, absint( $limit ) ) );
         $args[] = max( 0, absint( $offset ) );
         return $wpdb->get_results( $wpdb->prepare(
@@ -616,9 +620,9 @@ class UFSC_LC_FFST_Import_Service {
         ) );
     }
 
-    public function count_batch_rows_filtered( $id, $status = '', $search = '', $club_name = '' ) {
+    public function count_batch_rows_filtered( $id, $status = '', $search = '', $club_name = '', $review_ids = null ) {
         global $wpdb;
-        list( $where, $args ) = $this->build_batch_search_conditions( $id, $status, $search, $club_name );
+        list( $where, $args ) = $this->build_batch_search_conditions( $id, $status, $search, $club_name, $review_ids );
         return (int) $wpdb->get_var( $wpdb->prepare(
             "SELECT COUNT(*) FROM {$this->rows_table()} WHERE {$where}",
             $args
@@ -654,6 +658,34 @@ class UFSC_LC_FFST_Import_Service {
         return false;
     }
 
+    /** Source status is evidence from the original file, never UFSC validation. */
+    public function source_status_from_payload($payload){
+        $record=json_decode((string)$payload,true);
+        if(!is_array($record))return 'unknown';
+        $states=array();
+        foreach($record as $key=>$value){
+            if(!is_scalar($value)||!in_array($this->key($key),array('statut','etat'),true))continue;
+            $state=$this->key($value);
+            if(''!==$state)$states[]=$state;
+        }
+        if(!$states)return 'unknown';
+        foreach($states as $state){
+            if(!in_array($state,array('active','actif','activee','valide','validee'),true))return 'review';
+        }
+        return 'active';
+    }
+
+    public function live_review_ids(array $review,$category,$source=''){
+        if(empty($review['available']))return array();
+        $ids=array();
+        foreach($review['rows'] as $id=>$row){
+            if(''!==$category && $category!==$row['category'])continue;
+            if(''!==$source && $source!==$row['source'])continue;
+            $ids[]=absint($id);
+        }
+        return $ids;
+    }
+
     /** Read-only classification of all matched/applied rows, independent of lot confirmation. */
     public function get_batch_live_review($id){
         global $wpdb;
@@ -664,7 +696,7 @@ class UFSC_LC_FFST_Import_Service {
         $cursor=0;
         do{
             $rows=$wpdb->get_results($wpdb->prepare(
-                "SELECT r.id AS staging_id,r.ffst_number AS staging_number,r.match_status AS staging_status,l.* FROM {$this->rows_table()} r LEFT JOIN {$table} l ON l.id=r.match_licence_id WHERE r.batch_id=%d AND r.id>%d ORDER BY r.id ASC LIMIT 250",
+                "SELECT r.id AS staging_id,r.ffst_number AS staging_number,r.match_status AS staging_status,r.raw_payload AS staging_payload,l.* FROM {$this->rows_table()} r LEFT JOIN {$table} l ON l.id=r.match_licence_id WHERE r.batch_id=%d AND r.id>%d ORDER BY r.id ASC LIMIT 250",
                 absint($id),$cursor
             ));
             if(!is_array($rows)||!empty($wpdb->last_error))return array('available'=>false,'counts'=>array(),'rows'=>array());
@@ -685,7 +717,7 @@ class UFSC_LC_FFST_Import_Service {
                     }
                 }
                 $result['counts'][$category]++;
-                $result['rows'][$cursor]=array('category'=>$category,'status'=>$status);
+                $result['rows'][$cursor]=array('category'=>$category,'status'=>$status,'source'=>$this->source_status_from_payload($row->staging_payload??''));
             }
         }while(count($rows)===250);
         $result['available']=true;
