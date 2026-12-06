@@ -458,7 +458,7 @@ class UFSC_LC_FFST_Import_Service {
 			$master=$wpdb->get_row($wpdb->prepare(
 				"SELECT id,{$names} AS last_name,prenom AS first_name,date_naissance AS birthdate,numero_licence_ffst,".implode(',',array_map(static function($field){return "`{$field}`";},$season_columns))." FROM {$lt} WHERE id=%d LIMIT 1",$id
 			));
-			if(!$master||$this->norm($master->first_name)!==$this->norm($row->first_name)||(string)$master->birthdate!==(string)$row->birthdate){
+			if(!$master||!$this->given_names_match($master->first_name,$row->first_name,''!==trim((string)$master->numero_licence_ffst)&&0===strcasecmp(trim((string)$master->numero_licence_ffst),$incoming))||(string)$master->birthdate!==(string)$row->birthdate){
 				return new WP_Error('ffst_identity_changed',sprintf(__('Identité non vérifiée pour la licence UFSC #%d : aucune modification.','ufsc-licence-competition'),$id));
 			}
             // Re-check the exact same club/identity/season resolution on the
@@ -1035,7 +1035,7 @@ class UFSC_LC_FFST_Import_Service {
 		}
 		$mapped_club = class_exists( 'UFSC_LC_FFST_Resolution_Admin', false )
             ? UFSC_LC_FFST_Resolution_Admin::target_club_id( $d['club_name'] ) : 0;
-        $candidates=array_values(array_filter($birth_candidates,function($candidate)use($d,$mapped_club){
+        $candidates=array_values(array_filter($birth_candidates,function($candidate)use($d,$mapped_club,$number_owner_id){
 			$source_last=$this->norm($d['last_name']);
             $target_last=$this->norm((string)$candidate->last_name);
             $exact=$source_last===$target_last;
@@ -1044,8 +1044,10 @@ class UFSC_LC_FFST_Import_Service {
             $compound=strlen($source_last)>=4 && strpos($target_last,$source_last.' ')===0
                 && ''!==trim((string)$d['club_name'])
                 && ($mapped_club ? absint($candidate->club_id)===$mapped_club : $this->norm($d['club_name'])===$this->norm((string)$candidate->club_name));
+            $same_club = ''!==trim((string)$d['club_name']) && ($mapped_club ? absint($candidate->club_id)===$mapped_club : $this->norm($d['club_name'])===$this->norm((string)$candidate->club_name));
+            $confirmed_owner = $number_owner_id && $number_owner_id===absint($candidate->id) && $exact && $same_club;
             return ($exact || $compound)
-                && $this->norm((string)$candidate->first_name)===$this->norm($d['first_name']);
+                && $this->given_names_match((string)$candidate->first_name,$d['first_name'],$confirmed_owner);
 		}));
 
 		// Restrict duplicate identities to the season explicitly selected for the
@@ -1157,6 +1159,21 @@ class UFSC_LC_FFST_Import_Service {
         }
         // Without a distinguishable given name, manual review is mandatory.
         return $last && $first ? array(implode(' ',$last),implode(' ',$first)) : array('','');
+    }
+    /**
+     * A comma explicitly separates additional given names in UFSC.
+     * Permit omission only for the already confirmed FFST number owner.
+     * Never split hyphenated or space-separated compound first names.
+     */
+    public function given_names_match($master,$source,$confirmed_owner=false){
+        $master_norm=$this->norm($master);
+        $source_norm=$this->norm($source);
+        if(''===$source_norm)return false;
+        if($master_norm===$source_norm)return true;
+        if(!$confirmed_owner || false===strpos((string)$master,',') || false!==strpos((string)$source,','))return false;
+        $parts=explode(',',(string)$master);
+        foreach($parts as $part){if(''===$this->norm($part))return false;}
+        return $this->norm($parts[0])===$source_norm;
     }
 	private function norm($v){
 		$value=remove_accents(trim((string)$v));
