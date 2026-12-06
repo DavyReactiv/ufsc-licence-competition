@@ -89,7 +89,17 @@ class UFSC_LC_FFST_Import_Page {
             if(''!==$club && !$service->batch_club_in_summary($service->get_batch_club_summary($batch_id,250),$club)){
                 $this->redirect_notice('error','Filtre club FFST non reconnu : aucune modification.',$batch_id);
             }
-            $count=$service->count_batch_rows_filtered($batch_id,UFSC_LC_FFST_Import_Service::MATCHED,$search,$club);
+            $review_filter=isset($_POST['ffst_review'])?sanitize_key(wp_unslash($_POST['ffst_review'])):'';
+            $source_filter=isset($_POST['ffst_source'])?sanitize_key(wp_unslash($_POST['ffst_source'])):'';
+            $review_ids=null;
+            if(''!==$review_filter || ''!==$source_filter){
+                $live=$service->get_batch_live_review($batch_id);
+                if(empty($live['available']) || array_sum($live['counts'])!==$source_total){
+                    $this->redirect_notice('error','État administratif indisponible : aucune modification.',$batch_id);
+                }
+                $review_ids=$service->live_review_ids($live,$review_filter,$source_filter);
+            }
+            $count=$service->count_batch_rows_filtered($batch_id,UFSC_LC_FFST_Import_Service::MATCHED,$search,$club,$review_ids);
             // A large lot is intentionally split into bounded, explicitly
             // confirmed requests. Successful rows become "applied" and cannot
             // be selected on the next request. No silent background writes.
@@ -101,7 +111,7 @@ class UFSC_LC_FFST_Import_Page {
                 $this->redirect_notice('error','Sélection invalide : choisissez un lot de 100 ou réduisez les filtres à 500 correspondances maximum.',$batch_id);
             }
             $expected_rows=min($count,$chunk_size);
-            $all_rows=$service->get_batch_rows_filtered($batch_id,UFSC_LC_FFST_Import_Service::MATCHED,$search,$chunk_size,0,$club);
+            $all_rows=$service->get_batch_rows_filtered($batch_id,UFSC_LC_FFST_Import_Service::MATCHED,$search,$chunk_size,0,$club,$review_ids);
             if(count($all_rows)!==$expected_rows){
                 $this->redirect_notice('error','La sélection du lot a changé : aucune modification. Actualisez la page.',$batch_id);
             }
@@ -117,7 +127,7 @@ class UFSC_LC_FFST_Import_Page {
         }
 		if(is_wp_error($result)) $this->redirect_notice('error',$result->get_error_message(),$batch_id);
         if ('next_chunk' === $selection_scope && isset($_POST['ffst_json']) && '1' === $_POST['ffst_json']) {
-            $remaining=$service->count_batch_rows_filtered($batch_id,UFSC_LC_FFST_Import_Service::MATCHED,$search,$club);
+            $remaining=$service->count_batch_rows_filtered($batch_id,UFSC_LC_FFST_Import_Service::MATCHED,$search,$club,$review_ids);
             wp_send_json_success(array('applied'=>(int)$result,'remaining'=>(int)$remaining,'done'=>0===(int)$remaining));
         }
         // Rapprochement FFST = numéro inscrit, PAS encore statut UFSC validé.
@@ -162,6 +172,8 @@ class UFSC_LC_FFST_Import_Page {
         $matched_count=0;$unknown_count=0;$applied_count=0;
         $master_summary=array('available'=>false);
         $live_review=array('available'=>false,'rows'=>array(),'counts'=>array());
+        $review_filter=isset($_GET['ffst_review'])?sanitize_key(wp_unslash($_GET['ffst_review'])):'';
+        $source_filter=isset($_GET['ffst_source'])?sanitize_key(wp_unslash($_GET['ffst_source'])):'';
         $review_labels=array('validated_same'=>'Validée — numéro identique','validated_missing'=>'Validée — numéro manquant','pending_same'=>'À valider — numéro identique','pending_missing'=>'À rapprocher puis valider','review'=>'Contrôle manuel nécessaire','unmatched'=>'Correspondance non confirmée');
         if($batch){
             $matched_count=$service->get_batch_status_count($batch_id,UFSC_LC_FFST_Import_Service::MATCHED);
@@ -169,6 +181,17 @@ class UFSC_LC_FFST_Import_Page {
             $unknown_count=$service->get_batch_unknown_status_count($batch_id);
             $master_summary=$service->get_batch_master_status_summary($batch_id);
             $live_review=$service->get_batch_live_review($batch_id);
+        }
+        $source_labels=array('active'=>'Active / validée dans le fichier','review'=>'Autre statut FFST — à contrôler','unknown'=>'Statut FFST non renseigné');
+        if(!isset($review_labels[$review_filter]))$review_filter='';
+        if(!isset($source_labels[$source_filter]))$source_filter='';
+        $review_ids=null;
+        if($batch && (''!==$review_filter || ''!==$source_filter)){
+            $review_ids=$service->live_review_ids($live_review,$review_filter,$source_filter);
+            $display_rows=$service->count_batch_rows_filtered($batch_id,$status_filter,$lot_search,$club_filter,$review_ids);
+            $pages=max(1,(int)ceil($display_rows/$per_page));
+            $current_page=min($current_page,$pages);
+            $rows=$service->get_batch_rows_filtered($batch_id,$status_filter,$lot_search,$per_page,($current_page-1)*$per_page,$club_filter,$review_ids);
         }
 		$season=$this->active_season_end_year();
 		?>
@@ -225,6 +248,10 @@ class UFSC_LC_FFST_Import_Page {
                         <input type="hidden" name="page" value="<?php echo esc_attr(self::PAGE_SLUG); ?>">
                         <input type="hidden" name="batch_id" value="<?php echo esc_attr($batch_id); ?>">
                         <input type="hidden" name="ffst_status" value="<?php echo esc_attr($status_filter); ?>">
+                        <label for="ffst-review"><strong>Action administrative</strong></label>
+                        <select name="ffst_review" id="ffst-review"><option value="">Toutes les actions</option><?php foreach($review_labels as $key=>$label): ?><option value="<?php echo esc_attr($key); ?>" <?php selected($review_filter,$key); ?>><?php echo esc_html($label); ?></option><?php endforeach; ?></select>
+                        <label for="ffst-source"><strong>Statut dans le fichier FFST</strong></label>
+                        <select name="ffst_source" id="ffst-source"><option value="">Tous les statuts FFST</option><?php foreach($source_labels as $key=>$label): ?><option value="<?php echo esc_attr($key); ?>" <?php selected($source_filter,$key); ?>><?php echo esc_html($label); ?></option><?php endforeach; ?></select>
                         <label for="ffst-source-club"><strong>Club FFST du lot</strong></label>
                         <select name="ffst_club" id="ffst-source-club">
                             <option value="">Tous les clubs du lot</option>
@@ -235,12 +262,12 @@ class UFSC_LC_FFST_Import_Page {
                         <label for="ffst-global-search"><strong>Rechercher dans tout le lot</strong></label>
                         <input id="ffst-global-search" type="search" name="ffst_search" value="<?php echo esc_attr($lot_search); ?>" maxlength="100" placeholder="Nom, prénom, N° FFST, club, naissance…" aria-describedby="ffst-global-search-help">
                         <button type="submit" class="button button-primary">Rechercher</button>
-                        <?php if(''!==$lot_search || ''!==$club_filter): ?>
+                        <?php if(''!==$lot_search || ''!==$club_filter || ''!==$review_filter || ''!==$source_filter): ?>
                             <a class="button" href="<?php echo esc_url(add_query_arg(array('page'=>self::PAGE_SLUG,'batch_id'=>$batch_id,'ffst_status'=>$status_filter,'ffst_page'=>1),admin_url('admin.php'))); ?>">Effacer les filtres</a>
                         <?php endif; ?>
                         <span id="ffst-global-search-help" class="description">Recherche sur toutes les pages, avec le filtre d’état sélectionné.</span>
                     </form>
-                    <?php if(''!==$lot_search || ''!==$club_filter): ?>
+                    <?php if(''!==$lot_search || ''!==$club_filter || ''!==$review_filter || ''!==$source_filter): ?>
                         <div class="ufsc-ffst-search-summary" role="status">
                             <?php echo esc_html(sprintf('%d ligne(s) trouvée(s) dans ce lot.',$display_rows)); ?>
                             <?php if(''!==$club_filter): ?>Club FFST : <strong><?php echo esc_html($club_filter); ?></strong>.<?php endif; ?>
@@ -252,7 +279,7 @@ class UFSC_LC_FFST_Import_Page {
                     <p>État actuel des licences associées dans UFSC Gestion, sur l’ensemble du lot. Ces indications sont en lecture seule : les correspondances doivent encore être revérifiées avant toute écriture.</p>
                     <?php if(!empty($live_review['available']) && array_sum($live_review['counts'])===$actual_rows): ?>
                     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px">
-                    <?php foreach($review_labels as $key=>$label): ?><div style="padding:12px;border:1px solid #dce6f1;border-radius:8px"><strong style="display:block;font-size:24px"><?php echo esc_html($live_review['counts'][$key]); ?></strong><?php echo esc_html($label); ?></div><?php endforeach; ?>
+                    <?php foreach($review_labels as $key=>$label): ?><a style="display:block;padding:12px;border:1px solid #dce6f1;border-radius:8px" href="<?php echo esc_url(add_query_arg(array('page'=>self::PAGE_SLUG,'batch_id'=>$batch_id,'ffst_review'=>$key,'ffst_page'=>1),admin_url('admin.php'))); ?>" <?php echo $review_filter===$key?'aria-current="true"':''; ?>><strong style="display:block;font-size:24px"><?php echo esc_html($live_review['counts'][$key]); ?></strong><?php echo esc_html($label); ?></a><?php endforeach; ?>
                     </div>
                     <p>Une licence déjà validée avec le même numéro ne nécessite normalement aucune modification de sa fiche. Les brouillons et attentes doivent suivre le parcours de validation UFSC Gestion. Les conflits, licences désactivées et correspondances incertaines restent à contrôler.</p>
                     <?php else: ?><p role="status">Lecture des statuts réels indisponible ou lot incohérent. Aucun résultat estimé.</p><?php endif; ?>
@@ -381,7 +408,9 @@ class UFSC_LC_FFST_Import_Page {
 						<?php wp_nonce_field('ufsc_lc_ffst_apply_'.$batch->id,'ufsc_lc_ffst_apply_nonce'); ?>
                         <input type="hidden" name="ffst_search" value="<?php echo esc_attr($lot_search); ?>">
                         <input type="hidden" name="ffst_club" value="<?php echo esc_attr($club_filter); ?>">
-                        <?php $eligible_global_count=$counts_consistent?$service->count_batch_rows_filtered($batch_id,UFSC_LC_FFST_Import_Service::MATCHED,$lot_search,$club_filter):0; ?>
+                        <input type="hidden" name="ffst_review" value="<?php echo esc_attr($review_filter); ?>">
+                        <input type="hidden" name="ffst_source" value="<?php echo esc_attr($source_filter); ?>">
+                        <?php $eligible_global_count=$counts_consistent?$service->count_batch_rows_filtered($batch_id,UFSC_LC_FFST_Import_Service::MATCHED,$lot_search,$club_filter,$review_ids):0; ?>
                         <fieldset class="ufsc-ffst-selection-mode" style="border:1px solid #c3c4c7;border-radius:8px;background:#f6f7f7;padding:12px 16px;margin:12px 0">
                             <legend><strong>Portée de la sélection</strong></legend>
                             <label style="display:block;margin:6px 0"><input type="radio" name="ffst_selection_scope" value="page" checked> Licences cochées sur cette page</label>
@@ -420,7 +449,7 @@ class UFSC_LC_FFST_Import_Page {
 									<div role="cell"><?php echo esc_html($row->club_name?:'—'); ?></div>
 									<div role="cell"><?php if($row->match_licence_id && current_user_can('manage_options') && class_exists('UFSC_SQL_Admin',false)): ?><a href="<?php echo esc_url(add_query_arg(array('page'=>'ufsc_lc_licences','action'=>'view','licence_id'=>absint($row->match_licence_id)),admin_url('admin.php'))); ?>" target="_blank" rel="noopener"><?php echo esc_html('#'.(int)$row->match_licence_id); ?></a><?php else: ?><?php echo $row->match_licence_id?esc_html('#'.(int)$row->match_licence_id):'—'; ?><?php endif; ?></div>
 									<div role="cell"><?php echo $this->status_badge($row->match_status); ?>
-                                        <?php if(!empty($live_review['available']) && isset($live_review['rows'][$row->id])): $live=$live_review['rows'][$row->id]; ?><br><strong><?php echo esc_html($review_labels[$live['category']]); ?></strong><?php if($live['status']): ?><br><small>Statut UFSC : <?php echo esc_html($live['status']); ?></small><?php endif; ?><?php endif; ?>
+                                        <?php if(!empty($live_review['available']) && isset($live_review['rows'][$row->id])): $live=$live_review['rows'][$row->id]; ?><br><strong><?php echo esc_html($review_labels[$live['category']]); ?></strong><?php if($live['status']): ?><br><small>Statut UFSC : <?php echo esc_html($live['status']); ?></small><?php endif; ?><br><small>FFST source : <?php echo esc_html($source_labels[$live['source']]); ?></small><?php endif; ?>
                                         <?php if ('matched' === $row->match_status && !empty($row->previous_ffst_number) && 0 === strcasecmp(trim((string)$row->previous_ffst_number), trim((string)$row->ffst_number))) : ?>
                                             <br><strong><?php echo esc_html__('Numéro déjà enregistré lors de l’analyse — confirmation du lot distincte', 'ufsc-licence-competition'); ?></strong>
                                         <?php endif; ?></div>
@@ -434,7 +463,7 @@ class UFSC_LC_FFST_Import_Page {
 					<?php if($pages>1): ?>
 						<nav aria-label="<?php esc_attr_e('Pages des licences du lot','ufsc-licence-competition'); ?>" style="margin-top:14px">
 							<?php for($page_number=1;$page_number<=$pages;$page_number++): ?>
-								<a class="button <?php echo $page_number===$current_page?'button-primary':''; ?>" href="<?php echo esc_url(add_query_arg(array('page'=>self::PAGE_SLUG,'batch_id'=>$batch_id,'ffst_status'=>$status_filter,'ffst_search'=>$lot_search,'ffst_club'=>$club_filter,'ffst_page'=>$page_number),admin_url('admin.php'))); ?>"><?php echo esc_html($page_number); ?></a>
+								<a class="button <?php echo $page_number===$current_page?'button-primary':''; ?>" href="<?php echo esc_url(add_query_arg(array('page'=>self::PAGE_SLUG,'batch_id'=>$batch_id,'ffst_status'=>$status_filter,'ffst_search'=>$lot_search,'ffst_club'=>$club_filter,'ffst_review'=>$review_filter,'ffst_source'=>$source_filter,'ffst_page'=>$page_number),admin_url('admin.php'))); ?>"><?php echo esc_html($page_number); ?></a>
 							<?php endfor; ?>
 						</nav>
 					<?php endif; ?>
