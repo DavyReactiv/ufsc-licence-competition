@@ -13,7 +13,11 @@ $checks = array(
     'Read-only global count' => strpos( $page, 'count_batch_rows_filtered($batch_id,$status_filter,$lot_search,$club_filter)' ) !== false,
     'Read-only global page' => strpos( $page, 'get_batch_rows_filtered($batch_id,$status_filter,$lot_search,$per_page,$offset,$club_filter)' ) !== false,
     'Preserve search in status cards' => strpos( $page, "'ffst_search'=>" . '$lot_search' . ",'ffst_club'=>" . '$club_filter' . ",'ffst_page'=>1" ) !== false,
-    'Preserve search during pagination' => strpos( $page, "'ffst_search'=>" . '$lot_search' . ",'ffst_club'=>" . '$club_filter' . ",'ffst_page'=>" . '$page_number' ) !== false,
+    'Preserve search during pagination' => strpos( $page, "'ffst_search'=>" . '$lot_search' . ",'ffst_club'=>" . '$club_filter' . ",'ffst_review'=>" . '$review_filter' . ",'ffst_source'=>" . '$source_filter' . ",'ffst_page'=>" . '$page_number' ) !== false,
+    'Administrative filters apply before pagination' => strpos( $page, 'count_batch_rows_filtered($batch_id,$status_filter,$lot_search,$club_filter,$review_ids)' ) !== false
+        && strpos( $page, 'get_batch_rows_filtered($batch_id,$status_filter,$lot_search,$per_page,($current_page-1)*$per_page,$club_filter,$review_ids)' ) !== false,
+    'Server rebuilds grouped selection' => strpos( $page, '$review_ids=$service->live_review_ids($live,$review_filter,$source_filter);' ) !== false
+        && strpos( $page, 'get_batch_rows_filtered($batch_id,UFSC_LC_FFST_Import_Service::MATCHED,$search,$chunk_size,0,$club,$review_ids)' ) !== false,
     'Explicit clear search link' => strpos( $page, 'Effacer les filtres' ) !== false,
     'Empty result guidance' => strpos( $page, 'Aucune licence ne correspond à votre recherche' ) !== false,
     'Search entire lot form' => strpos( $page, 'Rechercher dans tout le lot' ) !== false,
