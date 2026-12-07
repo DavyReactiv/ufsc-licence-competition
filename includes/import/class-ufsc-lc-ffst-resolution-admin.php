@@ -11,6 +11,7 @@ final class UFSC_LC_FFST_Resolution_Admin {
         add_action( 'admin_post_ufsc_lc_ffst_club_alias', array( __CLASS__, 'save_alias' ) );
         add_action( 'admin_post_ufsc_lc_ffst_remove_club_alias', array( __CLASS__, 'remove_alias' ) );
         add_action( 'admin_post_ufsc_lc_ffst_manual_match', array( __CLASS__, 'save_match' ) );
+        add_action( 'admin_post_ufsc_lc_ffst_create_missing', array( __CLASS__, 'create_missing' ) );
         add_action( 'admin_post_ufsc_lc_ffst_export_unmatched', array( __CLASS__, 'export_unmatched' ) );
         add_action( 'admin_post_ufsc_lc_ffst_export_report', array( __CLASS__, 'export_report' ) );
         add_action( 'admin_enqueue_scripts', array( __CLASS__, 'enqueue_css' ) );
@@ -210,6 +211,39 @@ final class UFSC_LC_FFST_Resolution_Admin {
         exit;
     }
 
+    /** Create only after an administrator confirms identity, role and target club. */
+    public static function create_missing() {
+        if ( ! self::allowed() || ! class_exists( 'UFSC_Missing_Licence_Admin' ) || ! UFSC_Missing_Licence_Admin::allowed() ) { wp_die( 'Création sécurisée UFSC Gestion indisponible.', '', array( 'response'=>403 ) ); }
+        $batch_id=absint($_POST['batch_id']??0); $row_id=absint($_POST['row_id']??0); $club_id=absint($_POST['club_id']??0);
+        check_admin_referer('ufsc_ffst_create_'.$batch_id.'_'.$row_id.'_'.$club_id);
+        $service=new UFSC_LC_FFST_Import_Service();
+        $batch=$service->get_batch($batch_id); $row=$batch?self::row($batch_id,$row_id):null;
+        $role=ufsc_normalize_club_role(sanitize_text_field(wp_unslash($_POST['role']??'')));
+        if(!$row || 'not_found'!==$row->match_status || !self::club_exists($club_id) || !$role || empty($_POST['confirmed'])){self::match_error($batch_id,$row_id,'Dossier, club, fonction ou confirmation invalide.');}
+        $club=self::club_by_id($club_id);
+        $mapped=self::target_club_id($row->club_name);
+        if( ($mapped && $mapped!==$club_id) || (!$mapped && self::key($club->club_name)!==self::key($row->club_name)) ){self::match_error($batch_id,$row_id,'Associez d’abord le nom FFST au bon club UFSC.');}
+        $number=strtoupper(trim((string)$row->ffst_number)); $sex=strtoupper(trim((string)$row->sex));
+        if(''===$sex){$sex=substr($number,0,1);}
+        $season=((int)$batch->season_end_year-1).'-'.$batch->season_end_year;
+        global $wpdb;
+        $table=$wpdb->prefix.'ufsc_lc_ffst_import_rows';
+        $batch_table=$wpdb->prefix.'ufsc_lc_ffst_import_batches';
+        $attach=static function($id)use($wpdb,$table,$batch_table,$batch_id,$row_id,$number,$row){
+            $fresh=$wpdb->get_row($wpdb->prepare("SELECT * FROM $table WHERE id=%d AND batch_id=%d FOR UPDATE",$row_id,$batch_id));
+            if(!$fresh||$wpdb->last_error||'not_found'!==$fresh->match_status||$fresh->ffst_number!==$row->ffst_number||$fresh->last_name!==$row->last_name||$fresh->first_name!==$row->first_name||$fresh->birthdate!==$row->birthdate||$fresh->club_name!==$row->club_name){return new WP_Error('ffst_stale','La ligne FFST a changé.');}
+            $collision=$wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM $table WHERE batch_id=%d AND id<>%d AND UPPER(TRIM(ffst_number))=%s",$batch_id,$row_id,$number));
+            if($wpdb->last_error||null===$collision||(int)$collision>0){return new WP_Error('ffst_duplicate','Numéro FFST répété dans le lot.');}
+            $written=$wpdb->update($table,array('match_status'=>'matched','match_licence_id'=>$id,'match_message'=>'Licence UFSC créée en brouillon sur confirmation administrative ; numéro fédéral conservé.','previous_ffst_number'=>$number),array('id'=>$row_id,'batch_id'=>$batch_id,'match_status'=>'not_found'));
+            if(1!==$written){return new WP_Error('ffst_attach','Rattachement non confirmé.');}
+            $updated=$wpdb->query($wpdb->prepare("UPDATE $batch_table SET matched_rows=(SELECT COUNT(*) FROM $table WHERE batch_id=%d AND match_status='matched'), not_found_rows=(SELECT COUNT(*) FROM $table WHERE batch_id=%d AND match_status='not_found') WHERE id=%d",$batch_id,$batch_id,$batch_id));
+            return false!==$updated;
+        };
+        $id=UFSC_Missing_Licence_Admin::create(array('club_id'=>$club_id,'nom'=>$row->last_name,'prenom'=>$row->first_name,'date_naissance'=>$row->birthdate,'sexe'=>$sex,'role'=>$role,'numero_licence_ffst'=>$number,'adresse'=>$row->address,'code_postal'=>$row->postal_code,'ville'=>$row->city),$season,'ffst',$attach,array($table,$batch_table));
+        if(is_wp_error($id)){self::match_error($batch_id,$row_id,$id->get_error_message());}
+        wp_safe_redirect(self::url($batch_id,array('ffst_resolved'=>'created','ffst_created_id'=>$id)));exit;
+    }
+
     public static function save_match() {
         if ( ! self::allowed() ) { wp_die( 'Accès refusé.', '', array( 'response' => 403 ) ); }
         $batch_id = absint( $_POST['batch_id'] ?? 0 );
@@ -274,6 +308,7 @@ final class UFSC_LC_FFST_Resolution_Admin {
         echo '<a class="button" href="' . esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=ufsc_lc_ffst_export_unmatched&batch_id=' . absint( $batch->id ) ), 'ufsc_ffst_export_' . absint( $batch->id ) ) ) . '">Exporter les introuvables (CSV)</a></div>';
         $messages = array(
             'rescanned' => absint( $_GET['ffst_found'] ?? 0 ) . ' correspondance(s) supplémentaire(s) trouvée(s). Vérifiez avant application.',
+            'created' => 'Licence UFSC #'.absint($_GET['ffst_created_id']??0).' créée et rattachée. Vérifiez le dossier puis appliquez le rapprochement.',
             'linked' => 'Correspondance préparée dans le lot : aucune licence UFSC encore modifiée.',
             'club_saved' => 'Association du club enregistrée. Relancez la recherche si nécessaire.',
             'alias_removed' => 'Correspondance de club retirée. Les licences et numéros FFST existants sont inchangés.',
@@ -418,6 +453,16 @@ final class UFSC_LC_FFST_Resolution_Admin {
                     echo '</td></tr>';
                 }
                 echo '</tbody></table></div>';
+            }
+            if ( 'not_found' === $row->match_status && class_exists('UFSC_Missing_Licence_Admin') && UFSC_Missing_Licence_Admin::allowed() && !is_wp_error($candidates) && !$direct_id ) {
+                $default=ufsc_normalize_club_role((string)$row->role_name);
+                echo '<h4>Créer et rattacher une licence absente</h4><form method="post" action="'.esc_url(admin_url('admin-post.php')).'">';
+                wp_nonce_field('ufsc_ffst_create_'.$batch->id.'_'.$row->id.'_'.$club_id);
+                echo '<input type="hidden" name="action" value="ufsc_lc_ffst_create_missing"><input type="hidden" name="batch_id" value="'.esc_attr($batch->id).'"><input type="hidden" name="row_id" value="'.esc_attr($row->id).'"><input type="hidden" name="club_id" value="'.esc_attr($club_id).'">';
+                echo '<label>Fonction <select name="role" required><option value="">Choisir…</option>';
+                foreach(array('adherent'=>'Pratiquant','president'=>'Président','secretaire'=>'Secrétaire','tresorier'=>'Trésorier','entraineur'=>'Entraîneur','dirigeant'=>'Dirigeant','coach'=>'Coach','arbitre'=>'Arbitre','officiel'=>'Officiel') as $key=>$label){echo '<option value="'.esc_attr($key).'"'.selected($default,$key,false).'>'.esc_html($label).'</option>';}
+                echo '</select></label> <label><input type="checkbox" name="confirmed" value="1" required> Je confirme l’identité, la naissance, le sexe, la fonction, la saison et le club.</label> <button class="button button-primary" type="submit">Créer et rattacher la licence</button></form>';
+                echo '<p class="description">Création en brouillon, numéro FFST conservé, sans paiement ni quota automatique. Le contrôle serveur bloque tout dossier potentiel, y compris en corbeille.</p>';
             }
             $draft_url = add_query_arg( array( 'page' => 'ufsc_lc_licences', 'action' => 'new', 'ffst_draft_batch' => absint( $batch->id ), 'ffst_draft_row' => absint( $row->id ), 'ffst_target_club' => $club_id, 'ffst_draft_nonce' => wp_create_nonce( 'ffst_draft_' . absint( $batch->id ) . '_' . absint( $row->id ) ) ), admin_url( 'admin.php' ) );
             // Fail closed on lookup errors and potential same-season duplicates.
