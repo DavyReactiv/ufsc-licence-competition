@@ -456,6 +456,15 @@ final class UFSC_LC_FFST_Resolution_Admin {
             }
             if ( 'not_found' === $row->match_status && class_exists('UFSC_Missing_Licence_Admin') && UFSC_Missing_Licence_Admin::allowed() && !is_wp_error($candidates) && !$direct_id ) {
                 $default=ufsc_normalize_club_role((string)$row->role_name);
+                if ( !$default ) {
+                    global $wpdb;
+                    $club_record=$wpdb->get_row($wpdb->prepare("SELECT * FROM {$wpdb->prefix}ufsc_clubs WHERE id=%d",$club_id));
+                    $roles=array();
+                    foreach(array('president','secretaire','tresorier') as $officer){
+                        if($club_record && self::key($club_record->{$officer.'_nom'}??'')===self::key($row->last_name) && self::key($club_record->{$officer.'_prenom'}??'')===self::key($row->first_name) && !empty($row->birthdate) && (string)($club_record->{$officer.'_date_naissance'}??'')===(string)$row->birthdate){$roles[]=$officer;}
+                    }
+                    if(count($roles)===1){$default=$roles[0];}
+                }
                 echo '<h4>Créer et rattacher une licence absente</h4><form method="post" action="'.esc_url(admin_url('admin-post.php')).'">';
                 wp_nonce_field('ufsc_ffst_create_'.$batch->id.'_'.$row->id.'_'.$club_id);
                 echo '<input type="hidden" name="action" value="ufsc_lc_ffst_create_missing"><input type="hidden" name="batch_id" value="'.esc_attr($batch->id).'"><input type="hidden" name="row_id" value="'.esc_attr($row->id).'"><input type="hidden" name="club_id" value="'.esc_attr($club_id).'">';
@@ -466,12 +475,12 @@ final class UFSC_LC_FFST_Resolution_Admin {
             }
             $draft_url = add_query_arg( array( 'page' => 'ufsc_lc_licences', 'action' => 'new', 'ffst_draft_batch' => absint( $batch->id ), 'ffst_draft_row' => absint( $row->id ), 'ffst_target_club' => $club_id, 'ffst_draft_nonce' => wp_create_nonce( 'ffst_draft_' . absint( $batch->id ) . '_' . absint( $row->id ) ) ), admin_url( 'admin.php' ) );
             // Fail closed on lookup errors and potential same-season duplicates.
-            if ( 'not_found' === $row->match_status && ! is_wp_error( $candidates ) && ! $direct_id && self::draft_absence_confirmed( $row, $batch ) ) {
+            if ( ! class_exists( 'UFSC_Missing_Licence_Admin' ) && 'not_found' === $row->match_status && ! is_wp_error( $candidates ) && ! $direct_id && self::draft_absence_confirmed( $row, $batch ) ) {
                 echo '<p><a class="button button-primary" target="_blank" rel="noopener" href="' . esc_url( $draft_url ) . '">Préparer une nouvelle licence brouillon</a></p>';
-            } else {
+            } elseif ( ! class_exists( 'UFSC_Missing_Licence_Admin' ) ) {
                 echo '<p class="ufsc-ffst-warning">Création non proposée : vérifiez les fiches candidates ou résolvez le conflit avant de créer une licence.</p>';
             }
-            echo '<p class="description">Ouvre le formulaire officiel UFSC Gestion prérempli. Aucune licence n’est créée avant vérification et enregistrement par l’administrateur.</p>';
+            if ( ! class_exists( 'UFSC_Missing_Licence_Admin' ) ) { echo '<p class="description">Ouvre le formulaire officiel UFSC Gestion prérempli. Aucune licence n’est créée avant vérification et enregistrement par l’administrateur.</p>'; }
         }
         echo '<p><a href="' . esc_url( self::url( $batch->id ) ) . '">Fermer cette recherche</a></p></section>';
     }
