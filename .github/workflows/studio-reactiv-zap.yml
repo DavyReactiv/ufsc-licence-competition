@@ -1,0 +1,49 @@
+name: Studio Reactiv ZAP - authorized staging only
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_staging:
+        description: 'I confirm the configured target is an authorized isolated staging with synthetic data'
+        type: boolean
+        default: false
+        required: true
+permissions:
+  contents: read
+jobs:
+  baseline:
+    if: inputs.confirm_staging && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      TARGET: ${{ vars.STUDIO_REACTIV_ZAP_STAGING_URL }}
+    steps:
+      - name: Require explicit non-production staging configuration
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+          from urllib.parse import urlsplit
+          target = urlsplit(os.environ.get("TARGET", ""))
+          host = target.hostname or ""
+          if target.scheme != "https" or not re.search(r"(^|[.-])(dev|staging|test|preprod|recette)([.-]|$)", host) or target.username or target.password or target.query or target.fragment or target.path not in ("", "/"):
+              sys.exit("Set STUDIO_REACTIV_ZAP_STAGING_URL to the HTTPS origin of a dedicated authorized staging site.")
+          PY
+      - name: ZAP passive baseline (no authentication or active scan)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sr-zap"
+          chmod 777 "$RUNNER_TEMP/sr-zap"
+          code=0
+          docker run --rm -v "$RUNNER_TEMP/sr-zap:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:2.16.1 zap-baseline.py -t "$TARGET" -m 1 -J report.json || code=$?
+          test -s "$RUNNER_TEMP/sr-zap/report.json"
+          if [ "$code" -eq 2 ]; then
+            echo "::warning::ZAP warnings require manual review."
+          elif [ "$code" -ne 0 ]; then
+            exit "$code"
+          fi
+      - uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08
+        if: always()
+        with:
+          name: studio-reactiv-zap
+          path: ${{ runner.temp }}/sr-zap/report.json
+          retention-days: 3
+          if-no-files-found: warn

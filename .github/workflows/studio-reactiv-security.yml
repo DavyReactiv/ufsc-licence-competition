@@ -1,0 +1,96 @@
+name: Studio Reactiv Security
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  sbom:
+    name: CycloneDX component inventory
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Generate CycloneDX JSON with Syft
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sr-sbom"
+          docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" anchore/syft:v1.29.0 scan dir:/src --exclude './.git/**' -o cyclonedx-json > "$RUNNER_TEMP/sr-sbom/bom.json"
+          jq -e '.bomFormat == "CycloneDX" and (.specVersion | type == "string")' "$RUNNER_TEMP/sr-sbom/bom.json" >/dev/null
+          jq -r '"CycloneDX inventory: " + ((.components // []) | length | tostring) + " components"' "$RUNNER_TEMP/sr-sbom/bom.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08
+        with:
+          name: studio-reactiv-cyclonedx
+          path: ${{ runner.temp }}/sr-sbom/bom.json
+          retention-days: 7
+          if-no-files-found: error
+  secret-scan:
+    name: Gitleaks history scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Scan tracked history (fully redacted)
+        run: |
+          set -euo pipefail
+          docker run --rm --user "$(id -u):$(id -g)" -v "$GITHUB_WORKSPACE:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.24.2 git /repo --redact=100 --no-banner
+  semgrep:
+    name: Semgrep CE source scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Local analysis with public security rules (no source upload)
+        run: |
+          set -euo pipefail
+          report=$(mktemp)
+          trap 'rm -f "$report"' EXIT
+          status=0
+          docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" semgrep/semgrep:1.120.0 semgrep scan --config p/default --metrics off --disable-version-check --error --json --exclude vendor --exclude node_modules --exclude dist /src > "$report" || status=$?
+          if [ -s "$report" ]; then
+            jq -c '.results[] | {check_id,path,start: .start.line}' "$report"
+          fi
+          exit "$status"
+  dependency-audit:
+    name: Dependency advisory audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          tools: composer:v2
+          coverage: none
+      - name: Audit Composer dependencies
+        run: |
+          set -euo pipefail
+          if [ ! -f composer.lock ]; then
+            composer update --no-install --no-plugins --no-scripts --no-interaction
+          fi
+          composer audit --locked
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Audit npm dependencies
+        run: |
+          set -euo pipefail
+          if [ ! -f package-lock.json ]; then
+            npm install --package-lock-only --ignore-scripts --no-audit
+          fi
+          npm audit --audit-level=high
